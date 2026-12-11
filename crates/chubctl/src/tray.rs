@@ -26,6 +26,7 @@ const WM_CLOSE: u32 = 0x0010;
 const WM_DESTROY: u32 = 0x0002;
 const WM_DEVICECHANGE: u32 = 0x0219;
 const WM_SETTEXT: u32 = 0x000C;
+const WM_SETICON: u32 = 0x0080;
 const WM_HSCROLL: u32 = 0x0114;
 const WM_TIMER: u32 = 0x0113;
 const WM_APP_TRAY: u32 = 0x8001;
@@ -304,7 +305,10 @@ impl TrayApp {
             if instance.is_null() {
                 return Err(last_error());
             }
-            let icon = LoadIconW(ptr::null_mut(), IDI_APPLICATION as *const u16);
+            let mut icon = LoadIconW(instance, 1usize as *const u16);
+            if icon.is_null() {
+                icon = LoadIconW(ptr::null_mut(), IDI_APPLICATION as *const u16);
+            }
             Ok(TrayApp {
                 hwnd: ptr::null_mut(),
                 panel: ptr::null_mut(),
@@ -516,6 +520,8 @@ impl TrayApp {
                 return;
             }
             SetWindowLongPtrW(self.panel, GWLP_USERDATA, self as *mut TrayApp as isize);
+            SendMessageW(self.panel, WM_SETICON, 0, self.icon as isize);
+            SendMessageW(self.panel, WM_SETICON, 1, self.icon as isize);
 
             let edit_class = wide("Edit");
             self.status_edit = CreateWindowExW(
