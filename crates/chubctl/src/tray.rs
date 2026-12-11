@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use chub_hid::Device;
 use chub_protocol::{
     eq_name, light_effect_name, set_command, volume_to_raw, CMD_CHANNEL, CMD_EQ_INDEX,
-    CMD_LIGHT_EFFECT, CMD_MIX_CHANNEL, CMD_RGB, CMD_VOLUME, Status,
+    CMD_LIGHT_EFFECT, CMD_MIX_CHANNEL, CMD_VOLUME, Status,
 };
 
 type Hwnd = *mut core::ffi::c_void;
@@ -290,7 +290,6 @@ struct TrayApp {
     status_edit: Hwnd,
     volume_slider: Hwnd,
     volume_label: Hwnd,
-    last_rgb: Option<Instant>,
     speaker: Option<Device>,
     notify: Hdevnotify,
     icon: Hicon,
@@ -311,7 +310,6 @@ impl TrayApp {
                 status_edit: ptr::null_mut(),
                 volume_slider: ptr::null_mut(),
                 volume_label: ptr::null_mut(),
-                last_rgb: None,
                 speaker: None,
                 notify: ptr::null_mut(),
                 icon,
@@ -424,8 +422,25 @@ impl TrayApp {
         Ok(self.speaker.as_mut().expect("speaker"))
     }
 
+    fn read_device_status(&mut self) -> io::Result<Status> {
+        for attempt in 0..2 {
+            match self.ensure_speaker().and_then(|device| device.status()) {
+                Ok(status) => return Ok(status),
+                Err(error) => {
+                    if attempt == 0 {
+                        self.speaker = None;
+                        std::thread::sleep(Duration::from_millis(300));
+                    } else {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        unreachable!()
+    }
+
     fn read_status(&mut self) -> (String, Option<Status>) {
-        match self.ensure_speaker().and_then(|device| device.status()) {
+        match self.read_device_status() {
             Ok(status) => (status.describe(), Some(status)),
             Err(error) => (format!("音箱未连接或读取失败:\n{error}"), None),
         }
@@ -637,17 +652,7 @@ impl TrayApp {
             }
             Self::append(menu, MF_POPUP, light as usize, "灯效");
 
-            let rgb = match self.ensure_speaker() {
-                Ok(device) => device.status().ok().and_then(|status| status.rgb()),
-                Err(_) => None,
-            };
-            let (rgb_label, rgb_id, rgb_disabled) = rgb_menu_action(rgb);
-            Self::append(
-                menu,
-                MF_STRING | if rgb_disabled { MF_GRAYED } else { 0 },
-                rgb_id,
-                rgb_label,
-            );
+            Self::append(menu, MF_STRING | MF_GRAYED, 0, "RGB（暂不可用）");
             Self::append(menu, MF_STRING, 1401, "音量 +5");
             Self::append(menu, MF_STRING, 1402, "音量 -5");
 
@@ -678,15 +683,6 @@ impl TrayApp {
     }
 
     fn run_command(&mut self, command: usize) {
-        if command == 1301 || command == 1302 {
-            if let Some(last) = self.last_rgb {
-                if last.elapsed() < Duration::from_secs(2) {
-                    self.set_tip("RGB 操作过快，已忽略");
-                    return;
-                }
-            }
-            self.last_rgb = Some(Instant::now());
-        }
         let result = (|| -> io::Result<()> {
             let device = self.ensure_speaker()?;
             match command {
@@ -698,21 +694,6 @@ impl TrayApp {
                         CMD_LIGHT_EFFECT,
                         (command - 1200) as u8,
                     ))?;
-                }
-                1301 | 1302 => {
-                    let target = command == 1301;
-                    let before = device.status()?;
-                    if before.rgb() == Some(target) {
-                        return Ok(());
-                    }
-                    device.write_command(&set_command(CMD_RGB, if target { 1 } else { 0 }))?;
-                    let status = device.status()?;
-                    if status.rgb() != Some(target) {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "RGB 回读状态与目标不一致",
-                        ));
-                    }
                 }
                 1401 | 1402 => {
                     let status = device.status()?;
@@ -861,14 +842,6 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, message: u32, wparam: usize, lpar
     }
 }
 
-fn rgb_menu_action(rgb: Option<bool>) -> (&'static str, usize, bool) {
-    match rgb {
-        Some(true) => ("关闭 RGB", 1302, false),
-        Some(false) => ("打开 RGB", 1301, false),
-        None => ("RGB 状态未知", 0, true),
-    }
-}
-
 pub fn run() -> io::Result<()> {
     let mut app = Box::new(TrayApp::new()?);
     app.start()?;
@@ -943,14 +916,3 @@ pub fn remove_autostart() -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::rgb_menu_action;
-
-    #[test]
-    fn rgb_action_depends_on_state() {
-        assert_eq!(rgb_menu_action(Some(true)), ("关闭 RGB", 1302, false));
-        assert_eq!(rgb_menu_action(Some(false)), ("打开 RGB", 1301, false));
-        assert_eq!(rgb_menu_action(None), ("RGB 状态未知", 0, true));
-    }
-}

@@ -71,6 +71,7 @@ def main():
     try:
         tray = wait_window("ChubLiteTray", "chub-lite")
         assert tray, "托盘窗口未创建"
+        time.sleep(1.0)
         print("PASS 托盘窗口已创建")
 
         panel = user32.FindWindowW("ChubLitePanel", None)

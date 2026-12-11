@@ -6,7 +6,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::ptr;
 use std::time::{Duration, Instant};
 
-use chub_protocol::{status_query, Status};
+use chub_protocol::{status_query, Status, CMD_RGB};
 
 type Handle = *mut core::ffi::c_void;
 type HdevInfo = *mut core::ffi::c_void;
@@ -368,6 +368,12 @@ impl Device {
     }
 
     pub fn write_command(&mut self, command: &[u8]) -> io::Result<()> {
+        if command.len() > 4 && command[4] == CMD_RGB {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "RGB 命令已禁用：会导致音箱固件卡死",
+            ));
+        }
         if let Some(last) = self.last_write {
             let elapsed = last.elapsed();
             if elapsed < COMMAND_GAP {
