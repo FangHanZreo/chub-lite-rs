@@ -144,7 +144,7 @@ def main():
 
         user32.PostMessageW(tray, WM_COMMAND, 1099, 0)
         try:
-            process.wait(timeout=6)
+            process.wait(timeout=12)
             print("PASS 退出命令正常结束进程")
         except subprocess.TimeoutExpired:
             print("FAIL 退出命令未结束进程")

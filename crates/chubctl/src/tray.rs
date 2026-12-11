@@ -15,6 +15,7 @@ use chub_protocol::{
 type Hwnd = *mut core::ffi::c_void;
 type Hmenu = *mut core::ffi::c_void;
 type Hicon = *mut core::ffi::c_void;
+type Hfont = *mut core::ffi::c_void;
 type Hcursor = *mut core::ffi::c_void;
 type Hbrush = *mut core::ffi::c_void;
 type Hinstance = *mut core::ffi::c_void;
@@ -26,6 +27,7 @@ const WM_CLOSE: u32 = 0x0010;
 const WM_DESTROY: u32 = 0x0002;
 const WM_DEVICECHANGE: u32 = 0x0219;
 const WM_SETTEXT: u32 = 0x000C;
+const WM_SETFONT: u32 = 0x0030;
 const WM_SETICON: u32 = 0x0080;
 const WM_HSCROLL: u32 = 0x0114;
 const WM_TIMER: u32 = 0x0113;
@@ -179,6 +181,27 @@ struct DevBroadcastDeviceInterfaceW {
     dbcc_name: [u16; 1],
 }
 
+#[link(name = "gdi32")]
+extern "system" {
+    fn CreateFontW(
+        height: i32,
+        width: i32,
+        escapement: i32,
+        orientation: i32,
+        weight: i32,
+        italic: u32,
+        underline: u32,
+        strikeout: u32,
+        charset: u32,
+        out_precision: u32,
+        clip_precision: u32,
+        quality: u32,
+        pitch_and_family: u32,
+        face: *const u16,
+    ) -> Hfont;
+    fn GetStockObject(object: i32) -> Hfont;
+}
+
 #[link(name = "user32")]
 extern "system" {
     fn RegisterClassW(class: *const WndClassW) -> u16;
@@ -218,6 +241,7 @@ extern "system" {
     fn SetForegroundWindow(hwnd: Hwnd) -> i32;
     fn LoadIconW(instance: Hinstance, name: *const u16) -> Hicon;
     fn LoadCursorW(instance: Hinstance, name: *const u16) -> Hcursor;
+    fn GetDpiForSystem() -> u32;
     fn SendMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn DestroyWindow(hwnd: Hwnd) -> i32;
     fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
@@ -295,6 +319,8 @@ struct TrayApp {
     speaker: Option<Device>,
     notify: Hdevnotify,
     icon: Hicon,
+    font: Hfont,
+    scale: f32,
     instance: Hinstance,
 }
 
@@ -309,6 +335,27 @@ impl TrayApp {
             if icon.is_null() {
                 icon = LoadIconW(ptr::null_mut(), IDI_APPLICATION as *const u16);
             }
+            let dpi = GetDpiForSystem().max(96);
+            let face = wide("Microsoft YaHei UI");
+            let mut font = CreateFontW(
+                -((10 * dpi as i32 + 36) / 72),
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                face.as_ptr(),
+            );
+            if font.is_null() {
+                font = GetStockObject(17);
+            }
             Ok(TrayApp {
                 hwnd: ptr::null_mut(),
                 panel: ptr::null_mut(),
@@ -319,9 +366,15 @@ impl TrayApp {
                 speaker: None,
                 notify: ptr::null_mut(),
                 icon,
+                font,
+                scale: dpi as f32 / 96.0,
                 instance,
             })
         }
+    }
+
+    fn px(&self, value: i32) -> i32 {
+        (value as f32 * self.scale).round() as i32
     }
 
     unsafe fn register_class(&self, name: &str) -> io::Result<()> {
@@ -507,10 +560,10 @@ impl TrayApp {
                 class.as_ptr(),
                 title.as_ptr(),
                 WS_OVERLAPPEDWINDOW,
-                180,
-                160,
-                430,
-                370,
+                self.px(180),
+                self.px(160),
+                self.px(470),
+                self.px(350),
                 ptr::null_mut(),
                 ptr::null_mut(),
                 self.instance,
@@ -529,10 +582,10 @@ impl TrayApp {
                 edit_class.as_ptr(),
                 ptr::null(),
                 WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | WS_VSCROLL,
-                12,
-                12,
-                390,
-                215,
+                self.px(12),
+                self.px(12),
+                self.px(430),
+                self.px(195),
                 self.panel,
                 ptr::null_mut(),
                 self.instance,
@@ -545,10 +598,10 @@ impl TrayApp {
                 static_class.as_ptr(),
                 volume_text.as_ptr(),
                 WS_CHILD | WS_VISIBLE,
-                12,
-                242,
-                90,
-                22,
+                self.px(12),
+                self.px(212),
+                self.px(100),
+                self.px(22),
                 self.panel,
                 ptr::null_mut(),
                 self.instance,
@@ -560,10 +613,10 @@ impl TrayApp {
                 track_class.as_ptr(),
                 ptr::null(),
                 WS_CHILD | WS_VISIBLE | TBS_AUTOTICKS,
-                105,
-                236,
-                300,
-                34,
+                self.px(120),
+                self.px(206),
+                self.px(330),
+                self.px(34),
                 self.panel,
                 301usize as Hmenu,
                 self.instance,
@@ -574,35 +627,46 @@ impl TrayApp {
 
             let button_class = wide("Button");
             let refresh = wide("刷新");
-            CreateWindowExW(
+            let refresh_button = CreateWindowExW(
                 0,
                 button_class.as_ptr(),
                 refresh.as_ptr(),
                 WS_CHILD | WS_VISIBLE,
-                12,
-                290,
-                90,
-                28,
+                self.px(12),
+                self.px(270),
+                self.px(90),
+                self.px(28),
                 self.panel,
                 201usize as Hmenu,
                 self.instance,
                 ptr::null_mut(),
             );
             let quit = wide("退出");
-            CreateWindowExW(
+            let quit_button = CreateWindowExW(
                 0,
                 button_class.as_ptr(),
                 quit.as_ptr(),
                 WS_CHILD | WS_VISIBLE,
-                112,
-                290,
-                90,
-                28,
+                self.px(112),
+                self.px(270),
+                self.px(90),
+                self.px(28),
                 self.panel,
                 202usize as Hmenu,
                 self.instance,
                 ptr::null_mut(),
             );
+            for control in [
+                self.status_edit,
+                self.volume_label,
+                self.volume_slider,
+                refresh_button,
+                quit_button,
+            ] {
+                if !control.is_null() {
+                    SendMessageW(control, WM_SETFONT, self.font as usize, 1);
+                }
+            }
             ShowWindow(self.panel, 5);
             SetForegroundWindow(self.panel);
             self.refresh_panel();
@@ -614,7 +678,8 @@ impl TrayApp {
             return;
         }
         let (text, status) = self.read_status();
-        let wide_text = wide(&text);
+        let display_text = text.replace('\n', "\r\n");
+        let wide_text = wide(&display_text);
         unsafe {
             SendMessageW(
                 self.status_edit,

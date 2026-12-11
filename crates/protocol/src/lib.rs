@@ -216,45 +216,49 @@ impl Status {
         let (bt, tx, rx) = self.firmware();
         let mut lines = vec![
             format!(
-                "EQ 音效       : {}",
+                "EQ 音效 : {}",
                 self.eq_index()
                     .map(|value| format!("{} ({})", eq_name(value), value))
                     .unwrap_or_else(|| "?".into())
             ),
             format!(
-                "灯效          : {}",
+                "灯效    : {}",
                 self.light_effect()
                     .map(|value| format!("{} ({})", light_effect_name(value), value))
                     .unwrap_or_else(|| "?".into())
             ),
-            format!("灯光亮度      : {}", self.light().map(|v| v.to_string()).unwrap_or_else(|| "?".into())),
-            format!("RGB           : {}", yes_no(self.rgb())),
-            format!("音量          : {}%", opt(self.volume())),
-            format!("通道          : {}", self.channel_display()),
             format!(
-                "休眠          : {} ({})",
+                "亮度    : {}",
+                self.light()
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "?".into())
+            ),
+            format!("RGB     : {}", yes_no(self.rgb())),
+            format!("音量    : {}%", opt(self.volume())),
+            format!("通道    : {}", self.channel_display()),
+            format!(
+                "休眠    : {} ({})",
                 opt(self.byte(CMD_SLEEP_FLAG)),
                 opt(self.byte(CMD_SLEEP_VALUE))
             ),
             format!(
-                "待机          : {} ({})",
+                "待机    : {} ({})",
                 opt(self.byte(CMD_STANDBY_FLAG)),
                 opt(self.byte(CMD_STANDBY_VALUE))
             ),
             format!(
-                "低音炮        : {}",
-                if self.byte(121).unwrap_or(0) != 0 { "已连接" } else { "未连接" }
+                "低音炮  : {}",
+                if self.byte(121).unwrap_or(0) != 0 {
+                    "已连接"
+                } else {
+                    "未连接"
+                }
             ),
-            format!(
-                "固件版本      : {} / TX {} / RX {}",
-                opt(bt),
-                opt(tx),
-                opt(rx)
-            ),
+            format!("固件    : {} / TX {} / RX {}", opt(bt), opt(tx), opt(rx)),
         ];
         if let Some(bands) = self.bands() {
             lines.push(format!(
-                "EQ 十段        : {}",
+                "EQ 十段 : {}",
                 bands.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" ")
             ));
         }
