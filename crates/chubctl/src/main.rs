@@ -1,5 +1,7 @@
+mod config;
 mod tray;
 
+use std::io::Write;
 use std::process::ExitCode;
 
 use chub_hid::{enumerate, Device, VENDOR_ID};
@@ -7,6 +9,8 @@ use chub_protocol::{
     set_command, volume_to_raw, CMD_CHANNEL, CMD_EQ_INDEX, CMD_LIGHT_EFFECT, CMD_MIX_CHANNEL,
     CMD_RGB, CMD_SLEEP_FLAG, CMD_SLEEP_VALUE, CMD_STANDBY_FLAG, CMD_STANDBY_VALUE, CMD_VOLUME,
 };
+
+use crate::config::Config;
 
 fn main() -> ExitCode {
     match run() {
@@ -21,6 +25,7 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = args.first().map(String::as_str).unwrap_or("help");
+    let dry_run = has_flag(&args, "--dry-run");
 
     match command {
         "status" | "info" => {
@@ -49,11 +54,11 @@ fn run() -> Result<(), String> {
             if index > 4 {
                 return Err("EQ 索引须在 0-4 之间".into());
             }
-            write_and_report(set_command(CMD_EQ_INDEX, index))?;
+            apply(&[set_command(CMD_EQ_INDEX, index)], dry_run)?;
         }
         "volume" => {
             let percent = parse_u8(require(&args, 1)?)?;
-            write_and_report(set_command(CMD_VOLUME, volume_to_raw(percent)))?;
+            apply(&[set_command(CMD_VOLUME, volume_to_raw(percent))], dry_run)?;
         }
         "rgb" => {
             let value = match require(&args, 1)? {
@@ -61,14 +66,14 @@ fn run() -> Result<(), String> {
                 "off" => 0,
                 other => return Err(format!("RGB 状态须为 on/off，收到 {other}")),
             };
-            write_and_report(set_command(CMD_RGB, value))?;
+            apply(&[set_command(CMD_RGB, value)], dry_run)?;
         }
         "light" => {
             let index = parse_u8(require(&args, 1)?)?;
             if index > 5 {
                 return Err("灯效索引须在 0-5 之间".into());
             }
-            write_and_report(set_command(CMD_LIGHT_EFFECT, index))?;
+            apply(&[set_command(CMD_LIGHT_EFFECT, index)], dry_run)?;
         }
         "channel" => {
             let command = match require(&args, 1)? {
@@ -78,15 +83,21 @@ fn run() -> Result<(), String> {
                 "mix" => set_command(CMD_MIX_CHANNEL, 1),
                 other => return Err(format!("未知通道: {other}")),
             };
-            write_and_report(command)?;
+            apply(&[command], dry_run)?;
         }
-        "sleep" => set_timer(CMD_SLEEP_FLAG, CMD_SLEEP_VALUE, require(&args, 1)?)?,
-        "standby" => set_timer(CMD_STANDBY_FLAG, CMD_STANDBY_VALUE, require(&args, 1)?)?,
+        "sleep" => set_timer(CMD_SLEEP_FLAG, CMD_SLEEP_VALUE, require(&args, 1)?, dry_run)?,
+        "standby" => set_timer(
+            CMD_STANDBY_FLAG,
+            CMD_STANDBY_VALUE,
+            require(&args, 1)?,
+            dry_run,
+        )?,
         "set" => {
             let cmd = parse_u8(require(&args, 1)?)?;
             let value = parse_u8(require(&args, 2)?)?;
-            write_and_report(set_command(cmd, value))?;
+            apply(&[set_command(cmd, value)], dry_run)?;
         }
+        "config" => config_command(&args, dry_run)?,
         "tray" => {
             if args.iter().any(|arg| arg == "--install-autostart") {
                 tray::install_autostart().map_err(|e| e.to_string())?;
@@ -110,6 +121,105 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
+fn config_command(args: &[String], dry_run: bool) -> Result<(), String> {
+    let action = require(args, 1)?;
+    let path = option(args, "--path");
+    match action {
+        "save" => {
+            let mut device = Device::open_first().map_err(|e| e.to_string())?;
+            let status = device.status().map_err(|e| e.to_string())?;
+            let config = Config::from_status(&status);
+            let target = config.save(path.as_deref()).map_err(|e| e.to_string())?;
+            println!("已保存到 {}", target.display());
+        }
+        "show" => {
+            let config = Config::load(path.as_deref()).map_err(|e| e.to_string())?;
+            println!("{}", config.describe());
+        }
+        "restore" => {
+            let config = Config::load(path.as_deref()).map_err(|e| e.to_string())?;
+            let commands = config.commands();
+            if dry_run {
+                print_dry_run(&commands);
+                return Ok(());
+            }
+            if !has_flag(args, "--yes") {
+                print!("将把保存的配置写回音箱，确认？[y/N] ");
+                std::io::stdout().flush().ok();
+                let mut answer = String::new();
+                std::io::stdin()
+                    .read_line(&mut answer)
+                    .map_err(|e| e.to_string())?;
+                if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+                    println!("已取消");
+                    return Ok(());
+                }
+            }
+            let mut device = Device::open_first().map_err(|e| e.to_string())?;
+            config::restore(&mut device, &commands).map_err(|e| e.to_string())?;
+            let status = device.status().map_err(|e| e.to_string())?;
+            println!("已恢复 {} 条命令", commands.len());
+            println!("{}", status.describe());
+        }
+        other => return Err(format!("未知 config 操作: {other}")),
+    }
+    Ok(())
+}
+
+fn apply(commands: &[[u8; 8]], dry_run: bool) -> Result<(), String> {
+    let commands: Vec<Vec<u8>> = commands.iter().map(|command| command.to_vec()).collect();
+    if dry_run {
+        print_dry_run(&commands);
+        return Ok(());
+    }
+    let mut device = Device::open_first().map_err(|e| e.to_string())?;
+    for command in &commands {
+        device.write_command(command).map_err(|e| e.to_string())?;
+    }
+    let status = device.status().map_err(|e| e.to_string())?;
+    println!("{}", status.describe());
+    Ok(())
+}
+
+fn print_dry_run(commands: &[Vec<u8>]) {
+    println!("dry-run:");
+    for command in commands {
+        println!("  {}", hex(command));
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn set_timer(flag_cmd: u8, value_cmd: u8, value: &str, dry_run: bool) -> Result<(), String> {
+    let minutes = if value.eq_ignore_ascii_case("off") {
+        0
+    } else {
+        parse_u8(value)?
+    };
+    let mut commands = vec![set_command(flag_cmd, if minutes == 0 { 0 } else { 1 })];
+    if minutes > 0 {
+        commands.push(set_command(value_cmd, minutes));
+    }
+    if dry_run {
+        let owned = commands.iter().map(|command| command.to_vec()).collect::<Vec<_>>();
+        print_dry_run(&owned);
+        return Ok(());
+    }
+    let mut device = Device::open_first().map_err(|e| e.to_string())?;
+    for command in &commands {
+        device.write_command(command).map_err(|e| e.to_string())?;
+    }
+    let status = device.status().map_err(|e| e.to_string())?;
+    println!("{}", status.describe());
+    Ok(())
+}
+
 fn require<'a>(args: &'a [String], index: usize) -> Result<&'a str, String> {
     args.get(index)
         .map(String::as_str)
@@ -125,32 +235,23 @@ fn parse_u8(value: &str) -> Result<u8, String> {
     parsed.map_err(|_| format!("无法解析数值: {value}"))
 }
 
-fn write_and_report(command: [u8; 8]) -> Result<(), String> {
-    let mut device = Device::open_first().map_err(|e| e.to_string())?;
-    device.write_command(&command).map_err(|e| e.to_string())?;
-    let status = device.status().map_err(|e| e.to_string())?;
-    println!("{}", status.describe());
-    Ok(())
+fn has_flag(args: &[String], flag: &str) -> bool {
+    args.iter().any(|arg| arg == flag)
 }
 
-fn set_timer(flag_cmd: u8, value_cmd: u8, value: &str) -> Result<(), String> {
-    let minutes = if value.eq_ignore_ascii_case("off") {
-        0
-    } else {
-        parse_u8(value)?
-    };
-    let mut device = Device::open_first().map_err(|e| e.to_string())?;
-    device
-        .write_command(&set_command(flag_cmd, if minutes == 0 { 0 } else { 1 }))
-        .map_err(|e| e.to_string())?;
-    if minutes > 0 {
-        device
-            .write_command(&set_command(value_cmd, minutes))
-            .map_err(|e| e.to_string())?;
+fn option(args: &[String], name: &str) -> Option<String> {
+    let prefix = format!("{name}=");
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == name {
+            return args.get(index + 1).cloned();
+        }
+        if let Some(value) = args[index].strip_prefix(&prefix) {
+            return Some(value.to_string());
+        }
+        index += 1;
     }
-    let status = device.status().map_err(|e| e.to_string())?;
-    println!("{}", status.describe());
-    Ok(())
+    None
 }
 
 fn usage() {
@@ -159,14 +260,15 @@ fn usage() {
          用法:\n  \
          chubctl status\n  \
          chubctl devices\n  \
-         chubctl eq <0-4>\n  \
-         chubctl light <0-5>\n  \
-         chubctl volume <0-100>\n  \
-         chubctl rgb on|off\n  \
-         chubctl channel usb|bluetooth|aux|mix\n  \
-         chubctl sleep <分钟|off>\n  \
-         chubctl standby <分钟|off>\n  \
-         chubctl set <CMD> <VALUE>\n  \
+         chubctl eq <0-4> [--dry-run]\n  \
+         chubctl light <0-5> [--dry-run]\n  \
+         chubctl volume <0-100> [--dry-run]\n  \
+         chubctl rgb on|off [--dry-run]\n  \
+         chubctl channel usb|bluetooth|aux|mix [--dry-run]\n  \
+         chubctl sleep <分钟|off> [--dry-run]\n  \
+         chubctl standby <分钟|off> [--dry-run]\n  \
+         chubctl set <CMD> <VALUE> [--dry-run]\n  \
+         chubctl config save|show|restore [--path FILE] [--dry-run] [--yes]\n  \
          chubctl tray [--smoke|--install-autostart|--remove-autostart]\n",
         env!("CARGO_PKG_VERSION")
     );

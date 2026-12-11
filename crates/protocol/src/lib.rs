@@ -115,6 +115,10 @@ impl Status {
         Ok(Status { params })
     }
 
+    pub fn params(&self) -> &[(u8, Vec<u8>)] {
+        &self.params
+    }
+
     pub fn get(&self, key: u8) -> Option<&[u8]> {
         self.params
             .iter()
