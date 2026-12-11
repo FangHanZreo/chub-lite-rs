@@ -7,6 +7,10 @@ edition = "2021"
 name = "chubctl"
 path = "src/main.rs"
 
+[[bin]]
+name = "chub-lite"
+path = "src/tray_main.rs"
+
 [dependencies]
 chub-protocol = { path = "../protocol" }
 chub-hid = { path = "../hid" }
