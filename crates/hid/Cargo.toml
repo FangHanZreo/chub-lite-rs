@@ -1,0 +1,7 @@
+[package]
+name = "chub-hid"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+chub-protocol = { path = "../protocol" }

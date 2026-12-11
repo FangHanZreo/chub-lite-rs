@@ -1,0 +1,12 @@
+[package]
+name = "chubctl"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "chubctl"
+path = "src/main.rs"
+
+[dependencies]
+chub-protocol = { path = "../protocol" }
+chub-hid = { path = "../hid" }
