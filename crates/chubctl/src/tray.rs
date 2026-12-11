@@ -56,7 +56,6 @@ const ES_MULTILINE: u32 = 0x0004;
 const ES_READONLY: u32 = 0x0800;
 const IDI_APPLICATION: usize = 32512;
 const IDC_ARROW: usize = 32512;
-const HWND_MESSAGE: Hwnd = -3isize as Hwnd;
 const GWLP_USERDATA: i32 = -21;
 const PM_REMOVE: u32 = 0x0001;
 
@@ -338,7 +337,7 @@ impl TrayApp {
                 0,
                 0,
                 0,
-                HWND_MESSAGE,
+                ptr::null_mut(),
                 ptr::null_mut(),
                 self.instance,
                 ptr::null_mut(),
