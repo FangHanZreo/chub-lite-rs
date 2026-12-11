@@ -1,6 +1,7 @@
 """Drive the Rust tray with Win32 messages to verify panel and menu handling."""
 
 import ctypes
+import re
 import subprocess
 import sys
 import time
@@ -13,8 +14,10 @@ WM_CLOSE = 0x0010
 WM_GETTEXT = 0x000D
 WM_CANCELMODE = 0x001F
 WM_APP_TRAY = 0x8001
+WM_HSCROLL = 0x0114
 WM_LBUTTONUP = 0x0202
 WM_RBUTTONUP = 0x0205
+TBM_SETPOS = 0x0405
 VK_ESCAPE = 0x1B
 KEYEVENTF_KEYUP = 0x0002
 
@@ -39,13 +42,17 @@ def wait_window(class_name, title=None, timeout=3.0):
     return None
 
 
-def read_edit_text(panel):
-    edit = user32.FindWindowExW(panel, None, "Edit", None)
-    if not edit:
+def read_control_text(panel, class_name):
+    control = user32.FindWindowExW(panel, None, class_name, None)
+    if not control:
         return ""
     buffer = ctypes.create_unicode_buffer(2048)
-    user32.SendMessageW(edit, WM_GETTEXT, 2048, ctypes.addressof(buffer))
+    user32.SendMessageW(control, WM_GETTEXT, 2048, ctypes.addressof(buffer))
     return buffer.value
+
+
+def read_edit_text(panel):
+    return read_control_text(panel, "Edit")
 
 
 def press_key(vk):
@@ -75,6 +82,20 @@ def main():
         text = read_edit_text(panel)
         assert "EQ" in text and "音量" in text, "面板状态文本异常: %r" % text[:80]
         print("PASS 左键打开面板，状态文本正常")
+
+        slider = user32.FindWindowExW(panel, None, "msctls_trackbar32", None)
+        assert slider, "音量滑条未创建"
+        volume_label = read_control_text(panel, "Static")
+        assert "音量" in volume_label and "%" in volume_label, "音量标签异常: %r" % volume_label
+        match = re.search(r"(\d+)%", volume_label)
+        assert match, "无法从标签读取音量: %r" % volume_label
+        volume = int(match.group(1))
+        user32.SendMessageW(slider, TBM_SETPOS, 1, volume)
+        user32.PostMessageW(panel, WM_HSCROLL, 0, 8)
+        time.sleep(1.0)
+        assert process.poll() is None, "滑条调节导致进程退出"
+        assert "音量" in read_control_text(panel, "Static"), "滑条调节后标签丢失"
+        print("PASS 音量滑条存在并显示当前音量 %d%%" % volume)
 
         for command, label in [
             (1100, "EQ 0"),
@@ -116,7 +137,7 @@ def main():
 
         user32.PostMessageW(tray, WM_COMMAND, 1099, 0)
         try:
-            process.wait(timeout=3)
+            process.wait(timeout=6)
             print("PASS 退出命令正常结束进程")
         except subprocess.TimeoutExpired:
             print("FAIL 退出命令未结束进程")

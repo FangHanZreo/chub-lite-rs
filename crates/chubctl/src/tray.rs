@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use chub_hid::Device;
 use chub_protocol::{
-    set_command, volume_to_raw, CMD_CHANNEL, CMD_EQ_INDEX, CMD_LIGHT_EFFECT, CMD_MIX_CHANNEL,
-    CMD_RGB, CMD_VOLUME,
+    eq_name, light_effect_name, set_command, volume_to_raw, CMD_CHANNEL, CMD_EQ_INDEX,
+    CMD_LIGHT_EFFECT, CMD_MIX_CHANNEL, CMD_RGB, CMD_VOLUME, Status,
 };
 
 type Hwnd = *mut core::ffi::c_void;
@@ -26,7 +26,10 @@ const WM_CLOSE: u32 = 0x0010;
 const WM_DESTROY: u32 = 0x0002;
 const WM_DEVICECHANGE: u32 = 0x0219;
 const WM_SETTEXT: u32 = 0x000C;
+const WM_HSCROLL: u32 = 0x0114;
+const WM_TIMER: u32 = 0x0113;
 const WM_APP_TRAY: u32 = 0x8001;
+const TIMER_VOLUME: usize = 1;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_RBUTTONUP: u32 = 0x0205;
 
@@ -45,8 +48,14 @@ const NIF_TIP: u32 = 0x00000004;
 const MF_STRING: u32 = 0x00000000;
 const MF_POPUP: u32 = 0x00000010;
 const MF_SEPARATOR: u32 = 0x00000800;
+const MF_GRAYED: u32 = 0x00000001;
 const TPM_LEFTALIGN: u32 = 0x0000;
 const TPM_RIGHTBUTTON: u32 = 0x0002;
+const TBS_AUTOTICKS: u32 = 0x0001;
+const TBM_SETRANGE: u32 = 0x0406;
+const TBM_SETPOS: u32 = 0x0405;
+const TBM_GETPOS: u32 = 0x0400;
+const TBM_SETTICFREQ: u32 = 0x0414;
 
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF0000;
 const WS_CHILD: u32 = 0x40000000;
@@ -211,6 +220,13 @@ extern "system" {
     fn SendMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn DestroyWindow(hwnd: Hwnd) -> i32;
     fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
+    fn SetTimer(
+        hwnd: Hwnd,
+        id: usize,
+        elapse: u32,
+        timer_proc: *const core::ffi::c_void,
+    ) -> usize;
+    fn KillTimer(hwnd: Hwnd, id: usize) -> i32;
     fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, value: isize) -> isize;
     fn GetWindowLongPtrW(hwnd: Hwnd, index: i32) -> isize;
     fn RegisterDeviceNotificationW(
@@ -272,6 +288,9 @@ struct TrayApp {
     hwnd: Hwnd,
     panel: Hwnd,
     status_edit: Hwnd,
+    volume_slider: Hwnd,
+    volume_label: Hwnd,
+    last_rgb: Option<Instant>,
     speaker: Option<Device>,
     notify: Hdevnotify,
     icon: Hicon,
@@ -290,6 +309,9 @@ impl TrayApp {
                 hwnd: ptr::null_mut(),
                 panel: ptr::null_mut(),
                 status_edit: ptr::null_mut(),
+                volume_slider: ptr::null_mut(),
+                volume_label: ptr::null_mut(),
+                last_rgb: None,
                 speaker: None,
                 notify: ptr::null_mut(),
                 icon,
@@ -402,10 +424,35 @@ impl TrayApp {
         Ok(self.speaker.as_mut().expect("speaker"))
     }
 
-    fn status_text(&mut self) -> String {
+    fn read_status(&mut self) -> (String, Option<Status>) {
         match self.ensure_speaker().and_then(|device| device.status()) {
-            Ok(status) => status.describe(),
-            Err(error) => format!("音箱未连接或读取失败:\n{error}"),
+            Ok(status) => (status.describe(), Some(status)),
+            Err(error) => (format!("音箱未连接或读取失败:\n{error}"), None),
+        }
+    }
+
+    fn set_volume_ui(&mut self, volume: u8) {
+        let volume = volume.min(100);
+        if !self.volume_slider.is_null() {
+            unsafe {
+                SendMessageW(
+                    self.volume_slider,
+                    TBM_SETPOS,
+                    1,
+                    volume as isize,
+                );
+            }
+        }
+        if !self.volume_label.is_null() {
+            let text = wide(&format!("音量 {volume}%"));
+            unsafe {
+                SendMessageW(
+                    self.volume_label,
+                    WM_SETTEXT,
+                    0,
+                    text.as_ptr() as isize,
+                );
+            }
         }
     }
 
@@ -442,7 +489,7 @@ impl TrayApp {
                 180,
                 160,
                 430,
-                320,
+                370,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 self.instance,
@@ -462,12 +509,46 @@ impl TrayApp {
                 12,
                 12,
                 390,
-                230,
+                215,
                 self.panel,
                 ptr::null_mut(),
                 self.instance,
                 ptr::null_mut(),
             );
+            let static_class = wide("Static");
+            let volume_text = wide("音量 0%");
+            self.volume_label = CreateWindowExW(
+                0,
+                static_class.as_ptr(),
+                volume_text.as_ptr(),
+                WS_CHILD | WS_VISIBLE,
+                12,
+                242,
+                90,
+                22,
+                self.panel,
+                ptr::null_mut(),
+                self.instance,
+                ptr::null_mut(),
+            );
+            let track_class = wide("msctls_trackbar32");
+            self.volume_slider = CreateWindowExW(
+                0,
+                track_class.as_ptr(),
+                ptr::null(),
+                WS_CHILD | WS_VISIBLE | TBS_AUTOTICKS,
+                105,
+                236,
+                300,
+                34,
+                self.panel,
+                301usize as Hmenu,
+                self.instance,
+                ptr::null_mut(),
+            );
+            SendMessageW(self.volume_slider, TBM_SETRANGE, 1, (100isize) << 16);
+            SendMessageW(self.volume_slider, TBM_SETTICFREQ, 10, 0);
+
             let button_class = wide("Button");
             let refresh = wide("刷新");
             CreateWindowExW(
@@ -476,7 +557,7 @@ impl TrayApp {
                 refresh.as_ptr(),
                 WS_CHILD | WS_VISIBLE,
                 12,
-                252,
+                290,
                 90,
                 28,
                 self.panel,
@@ -491,7 +572,7 @@ impl TrayApp {
                 quit.as_ptr(),
                 WS_CHILD | WS_VISIBLE,
                 112,
-                252,
+                290,
                 90,
                 28,
                 self.panel,
@@ -509,7 +590,7 @@ impl TrayApp {
         if self.status_edit.is_null() {
             return;
         }
-        let text = self.status_text();
+        let (text, status) = self.read_status();
         let wide_text = wide(&text);
         unsafe {
             SendMessageW(
@@ -518,6 +599,9 @@ impl TrayApp {
                 0,
                 wide_text.as_ptr() as isize,
             );
+        }
+        if let Some(volume) = status.as_ref().and_then(|value| value.volume()) {
+            self.set_volume_ui(volume);
         }
         let first = text.lines().next().unwrap_or("chub-lite");
         self.set_tip(&format!("chub-lite: {first}"));
@@ -537,19 +621,33 @@ impl TrayApp {
             Self::append(menu, MF_SEPARATOR, 0, "");
 
             let eq = CreatePopupMenu();
-            for index in 0..5 {
-                Self::append(eq, MF_STRING, 1100 + index, &format!("音效 {index}"));
+            for index in 0..5u8 {
+                Self::append(eq, MF_STRING, 1100 + index as usize, eq_name(index));
             }
-            Self::append(menu, MF_POPUP, eq as usize, "EQ 音效");
+            Self::append(menu, MF_POPUP, eq as usize, "音效");
 
             let light = CreatePopupMenu();
-            for index in 0..6 {
-                Self::append(light, MF_STRING, 1200 + index, &format!("灯效 {index}"));
+            for index in 1..=6u8 {
+                Self::append(
+                    light,
+                    MF_STRING,
+                    1200 + index as usize,
+                    light_effect_name(index),
+                );
             }
             Self::append(menu, MF_POPUP, light as usize, "灯效");
 
-            Self::append(menu, MF_STRING, 1301, "RGB 开");
-            Self::append(menu, MF_STRING, 1302, "RGB 关");
+            let rgb = match self.ensure_speaker() {
+                Ok(device) => device.status().ok().and_then(|status| status.rgb()),
+                Err(_) => None,
+            };
+            let (rgb_label, rgb_id, rgb_disabled) = rgb_menu_action(rgb);
+            Self::append(
+                menu,
+                MF_STRING | if rgb_disabled { MF_GRAYED } else { 0 },
+                rgb_id,
+                rgb_label,
+            );
             Self::append(menu, MF_STRING, 1401, "音量 +5");
             Self::append(menu, MF_STRING, 1402, "音量 -5");
 
@@ -580,20 +678,42 @@ impl TrayApp {
     }
 
     fn run_command(&mut self, command: usize) {
+        if command == 1301 || command == 1302 {
+            if let Some(last) = self.last_rgb {
+                if last.elapsed() < Duration::from_secs(2) {
+                    self.set_tip("RGB 操作过快，已忽略");
+                    return;
+                }
+            }
+            self.last_rgb = Some(Instant::now());
+        }
         let result = (|| -> io::Result<()> {
             let device = self.ensure_speaker()?;
             match command {
                 1100..=1104 => {
                     device.write_command(&set_command(CMD_EQ_INDEX, (command - 1100) as u8))?;
                 }
-                1200..=1205 => {
+                1201..=1206 => {
                     device.write_command(&set_command(
                         CMD_LIGHT_EFFECT,
                         (command - 1200) as u8,
                     ))?;
                 }
-                1301 => device.write_command(&set_command(CMD_RGB, 1))?,
-                1302 => device.write_command(&set_command(CMD_RGB, 0))?,
+                1301 | 1302 => {
+                    let target = command == 1301;
+                    let before = device.status()?;
+                    if before.rgb() == Some(target) {
+                        return Ok(());
+                    }
+                    device.write_command(&set_command(CMD_RGB, if target { 1 } else { 0 }))?;
+                    let status = device.status()?;
+                    if status.rgb() != Some(target) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "RGB 回读状态与目标不一致",
+                        ));
+                    }
+                }
                 1401 | 1402 => {
                     let status = device.status()?;
                     let current = status.volume().unwrap_or(0) as i16;
@@ -613,8 +733,26 @@ impl TrayApp {
             }
             Ok(())
         })();
-        if let Err(error) = result {
-            self.set_tip(&format!("操作失败: {error}"));
+        match result {
+            Ok(()) => self.refresh_panel(),
+            Err(error) => self.set_tip(&format!("操作失败: {error}")),
+        }
+    }
+
+    fn apply_volume(&mut self, volume: u8) {
+        let result = (|| -> io::Result<Status> {
+            let device = self.ensure_speaker()?;
+            device.write_command(&set_command(CMD_VOLUME, volume_to_raw(volume)))?;
+            device.status()
+        })();
+        match result {
+            Ok(status) => {
+                if let Some(actual) = status.volume() {
+                    self.set_volume_ui(actual);
+                }
+                self.set_tip(&format!("chub-lite: 音量 {}%", status.volume().unwrap_or(volume)));
+            }
+            Err(error) => self.set_tip(&format!("音量设置失败: {error}")),
         }
     }
 
@@ -676,6 +814,24 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, message: u32, wparam: usize, lpar
             }
             0
         }
+        WM_HSCROLL => {
+            if !app.volume_slider.is_null() {
+                let volume =
+                    SendMessageW(app.volume_slider, TBM_GETPOS, 0, 0).max(0).min(100) as u8;
+                app.set_volume_ui(volume);
+                SetTimer(app.panel, TIMER_VOLUME, 350, ptr::null());
+            }
+            0
+        }
+        WM_TIMER => {
+            if wparam == TIMER_VOLUME && !app.volume_slider.is_null() {
+                KillTimer(app.panel, TIMER_VOLUME);
+                let volume =
+                    SendMessageW(app.volume_slider, TBM_GETPOS, 0, 0).max(0).min(100) as u8;
+                app.apply_volume(volume);
+            }
+            0
+        }
         WM_DEVICECHANGE => {
             app.on_device_change(wparam as u32);
             0
@@ -685,6 +841,8 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, message: u32, wparam: usize, lpar
                 DestroyWindow(app.panel);
                 app.panel = ptr::null_mut();
                 app.status_edit = ptr::null_mut();
+                app.volume_slider = ptr::null_mut();
+                app.volume_label = ptr::null_mut();
             }
             0
         }
@@ -694,10 +852,20 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, message: u32, wparam: usize, lpar
             } else if hwnd == app.panel {
                 app.panel = ptr::null_mut();
                 app.status_edit = ptr::null_mut();
+                app.volume_slider = ptr::null_mut();
+                app.volume_label = ptr::null_mut();
             }
             0
         }
         _ => DefWindowProcW(hwnd, message, wparam, lparam),
+    }
+}
+
+fn rgb_menu_action(rgb: Option<bool>) -> (&'static str, usize, bool) {
+    match rgb {
+        Some(true) => ("关闭 RGB", 1302, false),
+        Some(false) => ("打开 RGB", 1301, false),
+        None => ("RGB 状态未知", 0, true),
     }
 }
 
@@ -773,4 +941,16 @@ pub fn remove_autostart() -> io::Result<()> {
         RegCloseKey(key);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rgb_menu_action;
+
+    #[test]
+    fn rgb_action_depends_on_state() {
+        assert_eq!(rgb_menu_action(Some(true)), ("关闭 RGB", 1302, false));
+        assert_eq!(rgb_menu_action(Some(false)), ("打开 RGB", 1301, false));
+        assert_eq!(rgb_menu_action(None), ("RGB 状态未知", 0, true));
+    }
 }

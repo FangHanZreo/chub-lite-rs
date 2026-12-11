@@ -66,12 +66,26 @@ fn run() -> Result<(), String> {
                 "off" => 0,
                 other => return Err(format!("RGB 状态须为 on/off，收到 {other}")),
             };
-            apply(&[set_command(CMD_RGB, value)], dry_run)?;
+            if dry_run {
+                apply(&[set_command(CMD_RGB, value)], true)?;
+                return Ok(());
+            }
+            let mut device = Device::open_first().map_err(|e| e.to_string())?;
+            let status = device.status().map_err(|e| e.to_string())?;
+            if status.rgb() == Some(value == 1) {
+                println!("RGB 已是{}，未发送命令", if value == 1 { "开" } else { "关" });
+                return Ok(());
+            }
+            device
+                .write_command(&set_command(CMD_RGB, value))
+                .map_err(|e| e.to_string())?;
+            let status = device.status().map_err(|e| e.to_string())?;
+            println!("{}", status.describe());
         }
         "light" => {
             let index = parse_u8(require(&args, 1)?)?;
-            if index > 5 {
-                return Err("灯效索引须在 0-5 之间".into());
+            if !(1..=6).contains(&index) {
+                return Err("灯效索引须在 1-6 之间".into());
             }
             apply(&[set_command(CMD_LIGHT_EFFECT, index)], dry_run)?;
         }
@@ -95,6 +109,9 @@ fn run() -> Result<(), String> {
         "set" => {
             let cmd = parse_u8(require(&args, 1)?)?;
             let value = parse_u8(require(&args, 2)?)?;
+            if cmd == CMD_RGB {
+                return Err("RGB 请使用 rgb 命令（会先校验当前状态）".into());
+            }
             apply(&[set_command(cmd, value)], dry_run)?;
         }
         "config" => config_command(&args, dry_run)?,
@@ -261,7 +278,7 @@ fn usage() {
          chubctl status\n  \
          chubctl devices\n  \
          chubctl eq <0-4> [--dry-run]\n  \
-         chubctl light <0-5> [--dry-run]\n  \
+         chubctl light <1-6> [--dry-run]\n  \
          chubctl volume <0-100> [--dry-run]\n  \
          chubctl rgb on|off [--dry-run]\n  \
          chubctl channel usb|bluetooth|aux|mix [--dry-run]\n  \

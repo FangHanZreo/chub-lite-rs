@@ -34,6 +34,26 @@ pub const CMD_MIX_CHANNEL: u8 = 143;
 
 pub const CHANNELS: [&str; 4] = ["usb", "bluetooth", "aux", "mix"];
 
+pub const EQ_NAMES: [&str; 5] = ["均衡全频", "强劲低音", "纯净人声", "震撼游戏", "沉浸影院"];
+
+pub const LIGHT_NAMES: [&str; 7] = [
+    "未知",
+    "拾音律动2.0",
+    "时尚霓虹2.0",
+    "星空闪烁",
+    "梦幻极光2.0",
+    "温暖炉火2.0",
+    "纯色呼吸2.0",
+];
+
+pub fn eq_name(index: u8) -> &'static str {
+    EQ_NAMES.get(index as usize).copied().unwrap_or("未知")
+}
+
+pub fn light_effect_name(index: u8) -> &'static str {
+    LIGHT_NAMES.get(index as usize).copied().unwrap_or("未知")
+}
+
 pub const PID_ZH: [u16; 4] = [53251, 53252, 53259, 53260];
 pub const PID_EN: [u16; 2] = [53255, 53256];
 pub const PID_SUIT: [u16; 2] = [53257, 53258];
@@ -195,8 +215,18 @@ impl Status {
         let opt = |v: Option<u8>| v.map(|x| x.to_string()).unwrap_or_else(|| "?".into());
         let (bt, tx, rx) = self.firmware();
         let mut lines = vec![
-            format!("EQ 音效       : {}", opt(self.eq_index())),
-            format!("灯效          : {}", opt(self.light_effect())),
+            format!(
+                "EQ 音效       : {}",
+                self.eq_index()
+                    .map(|value| format!("{} ({})", eq_name(value), value))
+                    .unwrap_or_else(|| "?".into())
+            ),
+            format!(
+                "灯效          : {}",
+                self.light_effect()
+                    .map(|value| format!("{} ({})", light_effect_name(value), value))
+                    .unwrap_or_else(|| "?".into())
+            ),
             format!("灯光亮度      : {}", self.light().map(|v| v.to_string()).unwrap_or_else(|| "?".into())),
             format!("RGB           : {}", yes_no(self.rgb())),
             format!("音量          : {}%", opt(self.volume())),
@@ -279,6 +309,17 @@ mod tests {
         assert_eq!(status.light_effect(), Some(1));
         assert_eq!(status.eq_index(), Some(2));
         assert_eq!(status.volume(), Some(30));
+    }
+
+    #[test]
+    fn effect_names_match_original_app() {
+        assert_eq!(eq_name(0), "均衡全频");
+        assert_eq!(eq_name(1), "强劲低音");
+        assert_eq!(eq_name(4), "沉浸影院");
+        assert_eq!(light_effect_name(1), "拾音律动2.0");
+        assert_eq!(light_effect_name(3), "星空闪烁");
+        assert_eq!(light_effect_name(6), "纯色呼吸2.0");
+        assert_eq!(light_effect_name(0), "未知");
     }
 
     #[test]
