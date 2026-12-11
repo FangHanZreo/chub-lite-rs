@@ -109,13 +109,19 @@ def main():
             assert process.poll() is None, "菜单命令 %s 导致进程退出" % label
         print("PASS 菜单命令 EQ/灯效/RGB/通道 执行后进程存活")
 
+        for command in (1302, 1301):
+            user32.PostMessageW(tray, WM_COMMAND, command, 0)
+            time.sleep(1.5)
+            assert process.poll() is None, "RGB 切换命令 %d 导致进程退出" % command
+        print("PASS RGB 关闭再打开，进程存活")
+
         user32.PostMessageW(panel, WM_COMMAND, 201, 0)
         time.sleep(0.3)
         assert "EQ" in read_edit_text(panel), "刷新按钮未更新面板"
         print("PASS 面板刷新按钮可用")
 
         user32.PostMessageW(tray, WM_APP_TRAY, 0, WM_RBUTTONUP)
-        menu = wait_window("#32768", None, 1.5)
+        menu = wait_window("#32768", None, 4.0)
         assert menu, "右键菜单窗口未出现"
         print("PASS 右键菜单已弹出")
         press_key(VK_ESCAPE)

@@ -10,10 +10,9 @@ use chub_protocol::{
     eq_bands_command, set_command, CMD_CHANNEL, CMD_EQ_BANDS, CMD_MIX_CHANNEL, Status,
 };
 
-// 52（RGB）不参与恢复：该命令在实机上可能导致固件挂起。
 const WRITABLE: &[u8] = &[
-    64, 48, 49, 116, 65, 134, 135, 136, 137, 138, 139, 142, 143, 128, 129, 131, 132, 133, 140,
-    50,
+    64, 48, 49, 52, 116, 65, 134, 135, 136, 137, 138, 139, 142, 143, 128, 129, 131, 132, 133,
+    140, 50,
 ];
 
 pub struct Config {

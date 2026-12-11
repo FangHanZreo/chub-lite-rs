@@ -82,7 +82,6 @@ extern "system" {
     fn HidP_GetCaps(preparsed: *mut core::ffi::c_void, caps: *mut HidpCaps) -> i32;
     fn HidD_GetFeature(handle: Handle, buffer: *mut u8, length: Dword) -> Bool;
     fn HidD_SetFeature(handle: Handle, buffer: *const u8, length: Dword) -> Bool;
-    fn HidD_GetInputReport(handle: Handle, buffer: *mut u8, length: Dword) -> Bool;
 }
 
 #[link(name = "setupapi")]
@@ -300,6 +299,26 @@ pub fn enumerate() -> io::Result<Vec<HidInfo>> {
     Ok(result)
 }
 
+fn open_path(path: &str) -> io::Result<Handle> {
+    let wide = wide_path(path);
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            ptr::null_mut(),
+            OPEN_EXISTING,
+            0,
+            ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        Err(last_error())
+    } else {
+        Ok(handle)
+    }
+}
+
 pub struct Device {
     handle: Handle,
     info: HidInfo,
@@ -318,21 +337,7 @@ impl Device {
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::NotFound, "未找到音箱控制接口")
             })?;
-        let wide = wide_path(&info.path);
-        let handle = unsafe {
-            CreateFileW(
-                wide.as_ptr(),
-                GENERIC_READ | GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                ptr::null_mut(),
-                OPEN_EXISTING,
-                0,
-                ptr::null_mut(),
-            )
-        };
-        if handle == INVALID_HANDLE_VALUE {
-            return Err(last_error());
-        }
+        let handle = open_path(&info.path)?;
         Ok(Device {
             handle,
             info,
@@ -340,17 +345,25 @@ impl Device {
         })
     }
 
+    fn reopen(&mut self) -> io::Result<()> {
+        unsafe { CloseHandle(self.handle) };
+        self.handle = open_path(&self.info.path)?;
+        self.last_write = None;
+        Ok(())
+    }
+
     pub fn info(&self) -> &HidInfo {
         &self.info
     }
 
     pub fn status(&mut self) -> io::Result<Status> {
-        let response = self.feature_exchange(&status_query())?;
+        self.feature_write(&status_query())?;
+        let response = self.feature_read()?;
         Status::parse(&response)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))
     }
 
-    pub fn feature_exchange(&mut self, command: &[u8]) -> io::Result<Vec<u8>> {
+    fn feature_write(&mut self, command: &[u8]) -> io::Result<()> {
         let length = self.info.feature_length as usize;
         if length < command.len() + 1 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Feature 报告长度不足"));
@@ -360,6 +373,11 @@ impl Device {
         if unsafe { HidD_SetFeature(self.handle, buffer.as_ptr(), length as Dword) } == 0 {
             return Err(last_error());
         }
+        Ok(())
+    }
+
+    fn feature_read(&mut self) -> io::Result<Vec<u8>> {
+        let length = self.info.feature_length as usize;
         let mut response = vec![0u8; length];
         if unsafe { HidD_GetFeature(self.handle, response.as_mut_ptr(), length as Dword) } == 0 {
             return Err(last_error());
@@ -367,19 +385,17 @@ impl Device {
         Ok(response)
     }
 
-    pub fn write_command(&mut self, command: &[u8]) -> io::Result<()> {
-        if command.len() > 4 && command[4] == CMD_RGB {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "RGB 命令已禁用：会导致音箱固件卡死",
-            ));
-        }
+    /// 写入走 HID OUT 报告；等待设备处理后再用 Feature 查询回读状态。
+    /// 不要紧接着读 InputReport，否则部分命令（如 RGB）会返回 31 并卡住句柄。
+    pub fn write_command(&mut self, command: &[u8]) -> io::Result<Status> {
         if let Some(last) = self.last_write {
             let elapsed = last.elapsed();
             if elapsed < COMMAND_GAP {
                 std::thread::sleep(COMMAND_GAP - elapsed);
             }
         }
+        self.reopen()?;
+        std::thread::sleep(Duration::from_millis(200));
         let length = self.info.output_length as usize;
         if length < command.len() + 1 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Output 报告长度不足"));
@@ -387,7 +403,7 @@ impl Device {
         let mut buffer = vec![0u8; length];
         buffer[1..1 + command.len()].copy_from_slice(command);
         let mut written = 0u32;
-        let ok = unsafe {
+        if unsafe {
             WriteFile(
                 self.handle,
                 buffer.as_ptr(),
@@ -395,29 +411,18 @@ impl Device {
                 &mut written,
                 ptr::null_mut(),
             )
-        };
-        self.last_write = Some(Instant::now());
-        if ok == 0 {
-            return Err(last_error());
-        }
-        let mut ack = vec![0u8; self.info.input_length as usize];
-        if unsafe {
-            HidD_GetInputReport(
-                self.handle,
-                ack.as_mut_ptr(),
-                self.info.input_length as Dword,
-            )
         } == 0
         {
             return Err(last_error());
         }
-        if &ack[1..1 + command.len()] != command {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "写命令未得到确认",
-            ));
-        }
-        Ok(())
+        self.last_write = Some(Instant::now());
+        let settle = if command.len() > 4 && command[4] == CMD_RGB {
+            600
+        } else {
+            300
+        };
+        std::thread::sleep(Duration::from_millis(settle));
+        self.status()
     }
 }
 

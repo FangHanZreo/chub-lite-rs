@@ -61,9 +61,25 @@ fn run() -> Result<(), String> {
             apply(&[set_command(CMD_VOLUME, volume_to_raw(percent))], dry_run)?;
         }
         "rgb" => {
-            return Err(
-                "RGB 控制已禁用：该命令会导致音箱固件卡死，请使用官方软件".into(),
-            );
+            let value = match require(&args, 1)? {
+                "on" => 1,
+                "off" => 0,
+                other => return Err(format!("RGB 状态须为 on/off，收到 {other}")),
+            };
+            if dry_run {
+                apply(&[set_command(CMD_RGB, value)], true)?;
+                return Ok(());
+            }
+            let mut device = Device::open_first().map_err(|e| e.to_string())?;
+            let status = device.status().map_err(|e| e.to_string())?;
+            if status.rgb() == Some(value == 1) {
+                println!("RGB 已是{}，未发送命令", if value == 1 { "开" } else { "关" });
+                return Ok(());
+            }
+            let status = device
+                .write_command(&set_command(CMD_RGB, value))
+                .map_err(|e| e.to_string())?;
+            println!("{}", status.describe());
         }
         "light" => {
             let index = parse_u8(require(&args, 1)?)?;
@@ -263,7 +279,7 @@ fn usage() {
          chubctl eq <0-4> [--dry-run]\n  \
          chubctl light <1-6> [--dry-run]\n  \
          chubctl volume <0-100> [--dry-run]\n  \
-         chubctl rgb（已禁用，会导致固件卡死）\n  \
+         chubctl rgb on|off [--dry-run]\n  \
          chubctl channel usb|bluetooth|aux|mix [--dry-run]\n  \
          chubctl sleep <分钟|off> [--dry-run]\n  \
          chubctl standby <分钟|off> [--dry-run]\n  \

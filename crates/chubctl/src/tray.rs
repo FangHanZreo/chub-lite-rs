@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use chub_hid::Device;
 use chub_protocol::{
     eq_name, light_effect_name, set_command, volume_to_raw, CMD_CHANNEL, CMD_EQ_INDEX,
-    CMD_LIGHT_EFFECT, CMD_MIX_CHANNEL, CMD_VOLUME, Status,
+    CMD_LIGHT_EFFECT, CMD_MIX_CHANNEL, CMD_RGB, CMD_VOLUME, Status,
 };
 
 type Hwnd = *mut core::ffi::c_void;
@@ -290,6 +290,7 @@ struct TrayApp {
     status_edit: Hwnd,
     volume_slider: Hwnd,
     volume_label: Hwnd,
+    last_rgb: Option<Instant>,
     speaker: Option<Device>,
     notify: Hdevnotify,
     icon: Hicon,
@@ -310,6 +311,7 @@ impl TrayApp {
                 status_edit: ptr::null_mut(),
                 volume_slider: ptr::null_mut(),
                 volume_label: ptr::null_mut(),
+                last_rgb: None,
                 speaker: None,
                 notify: ptr::null_mut(),
                 icon,
@@ -423,13 +425,13 @@ impl TrayApp {
     }
 
     fn read_device_status(&mut self) -> io::Result<Status> {
-        for attempt in 0..2 {
+        for attempt in 0..3 {
             match self.ensure_speaker().and_then(|device| device.status()) {
                 Ok(status) => return Ok(status),
                 Err(error) => {
-                    if attempt == 0 {
+                    if attempt < 2 {
                         self.speaker = None;
-                        std::thread::sleep(Duration::from_millis(300));
+                        std::thread::sleep(Duration::from_millis(800));
                     } else {
                         return Err(error);
                     }
@@ -652,7 +654,16 @@ impl TrayApp {
             }
             Self::append(menu, MF_POPUP, light as usize, "灯效");
 
-            Self::append(menu, MF_STRING | MF_GRAYED, 0, "RGB（暂不可用）");
+            let rgb = self.ensure_speaker().ok().and_then(|device| {
+                device.status().ok().and_then(|status| status.rgb())
+            });
+            let (rgb_label, rgb_id, rgb_disabled) = rgb_menu_action(rgb);
+            Self::append(
+                menu,
+                MF_STRING | if rgb_disabled { MF_GRAYED } else { 0 },
+                rgb_id,
+                rgb_label,
+            );
             Self::append(menu, MF_STRING, 1401, "音量 +5");
             Self::append(menu, MF_STRING, 1402, "音量 -5");
 
@@ -683,6 +694,15 @@ impl TrayApp {
     }
 
     fn run_command(&mut self, command: usize) {
+        if command == 1301 || command == 1302 {
+            if let Some(last) = self.last_rgb {
+                if last.elapsed() < Duration::from_secs(1) {
+                    self.set_tip("RGB 操作过快，已忽略");
+                    return;
+                }
+            }
+            self.last_rgb = Some(Instant::now());
+        }
         let result = (|| -> io::Result<()> {
             let device = self.ensure_speaker()?;
             match command {
@@ -694,6 +714,13 @@ impl TrayApp {
                         CMD_LIGHT_EFFECT,
                         (command - 1200) as u8,
                     ))?;
+                }
+                1301 | 1302 => {
+                    let target = command == 1301;
+                    let before = device.status()?;
+                    if before.rgb() != Some(target) {
+                        device.write_command(&set_command(CMD_RGB, if target { 1 } else { 0 }))?;
+                    }
                 }
                 1401 | 1402 => {
                     let status = device.status()?;
@@ -715,7 +742,12 @@ impl TrayApp {
             Ok(())
         })();
         match result {
-            Ok(()) => self.refresh_panel(),
+            Ok(()) => {
+                if command == 1301 || command == 1302 {
+                    std::thread::sleep(Duration::from_millis(1200));
+                }
+                self.refresh_panel();
+            }
             Err(error) => self.set_tip(&format!("操作失败: {error}")),
         }
     }
@@ -842,6 +874,14 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, message: u32, wparam: usize, lpar
     }
 }
 
+fn rgb_menu_action(rgb: Option<bool>) -> (&'static str, usize, bool) {
+    match rgb {
+        Some(true) => ("关闭 RGB", 1302, false),
+        Some(false) => ("打开 RGB", 1301, false),
+        None => ("RGB 状态未知", 0, true),
+    }
+}
+
 pub fn run() -> io::Result<()> {
     let mut app = Box::new(TrayApp::new()?);
     app.start()?;
@@ -914,5 +954,17 @@ pub fn remove_autostart() -> io::Result<()> {
         RegCloseKey(key);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rgb_menu_action;
+
+    #[test]
+    fn rgb_action_depends_on_state() {
+        assert_eq!(rgb_menu_action(Some(true)), ("关闭 RGB", 1302, false));
+        assert_eq!(rgb_menu_action(Some(false)), ("打开 RGB", 1301, false));
+        assert_eq!(rgb_menu_action(None), ("RGB 状态未知", 0, true));
+    }
 }
 
