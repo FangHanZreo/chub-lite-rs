@@ -14,6 +14,7 @@
 
 | 路径 | 职责 |
 | --- | --- |
+| `README.md` | 面向用户的项目介绍、截图、安装与 CLI 使用、构建和限制说明。 |
 | `crates/protocol/` | `chub-protocol`：报文、TLV/状态解析、命令码与名称。纯逻辑，无 Win32 依赖，新协议逻辑优先放这里并补字节级测试。 |
 | `crates/hid/` | `chub-hid`：SetupAPI/HID/kernel32 FFI；枚举、打开设备、`Device::status`、`Device::write_command`。 |
 | `crates/chubctl/src/main.rs` | `chubctl.exe`：CLI 入口，手写参数解析（无 clap）。 |
