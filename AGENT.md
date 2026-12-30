@@ -18,7 +18,9 @@
 | `crates/hid/` | `chub-hid`：SetupAPI/HID/kernel32 FFI；枚举、打开设备、`Device::status`、`Device::write_command`。 |
 | `crates/chubctl/src/main.rs` | `chubctl.exe`：CLI 入口，手写参数解析（无 clap）。 |
 | `crates/chubctl/src/tray_main.rs` | `chub-lite.exe`：无控制台 GUI 入口（`#![windows_subsystem = "windows"]`），只启动托盘。 |
-| `crates/chubctl/src/tray.rs` | 托盘、隐藏顶层消息窗口、右键菜单、状态面板、音量滑条、热插拔、HKCU 自启。 |
+| `crates/chubctl/src/tray.rs` | 托盘消息循环、隐藏顶层消息窗口、含当前选中勾选的右键菜单、状态读写协调、音量防抖提交、热插拔与托盘提示。 |
+| `crates/chubctl/src/panel.rs` | 固定尺寸状态面板的视图模型、纯布局/格式化函数与 GDI 离屏绘制；不直接访问 HID 或注册表。 |
+| `crates/chubctl/src/autostart.rs` | 当前用户开机自启：查询/设置 `HKCU\...\Run\chub-lite`，优先注册同目录无控制台 `chub-lite.exe`，否则回退 `chubctl.exe tray`。 |
 | `crates/chubctl/src/config.rs` | 配置快照读写与恢复，默认 `%APPDATA%\chub-lite\config.conf`，行格式 `param.<参数号>=v1,v2,...`。 |
 | `crates/chubctl/build.rs`、`app.rc`、`app.manifest` | 用 `rc.exe` 编译图标与高 DPI manifest 并链接进两个 exe。 |
 | `docs/protocol/README.md` | 实测 HID 协议事实（报文、参数表、报告长度）。协议有变化时同步此文档。 |
@@ -47,7 +49,7 @@ python tools/tray_click_test.py target\debug\chub-lite.exe
 ```
 
 - 构建依赖 MSVC Build Tools 与 Windows SDK 的 `rc.exe`（`build.rs` 会在 `Windows Kits\10\bin\<版本>\x64\` 下查找，其次依赖 `PATH`）。
-- `tray_click_test.py` 会启动托盘并真实下发 EQ/灯效/RGB/通道命令，还会触发音量滑条写入；只在接有音箱且允许改动其设置时运行。
+- `tray_click_test.py` 会启动托盘并真实下发 EQ/灯效/RGB/通道命令（RGB 会关闭再恢复），还会触发音量滑条写入；只在接有音箱且允许改动其设置时运行。脚本按进程号定位自己启动的托盘，不会把桌面版 `chub-lite.exe` 当成测试对象；它只读取、不切换自启注册表。
 - 无独立打包脚本；发布前按 `packaging/README.txt` 核对说明与 `dist/SHA256.txt`。
 
 ## 协议与硬件雷区（必须遵守）

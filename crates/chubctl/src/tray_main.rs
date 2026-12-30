@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 
+mod autostart;
+mod panel;
 mod tray;
 
 use std::ffi::OsStr;

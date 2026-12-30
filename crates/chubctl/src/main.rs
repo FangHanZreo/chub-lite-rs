@@ -1,4 +1,6 @@
+mod autostart;
 mod config;
+mod panel;
 mod tray;
 
 use std::io::Write;
@@ -116,10 +118,10 @@ fn run() -> Result<(), String> {
         "config" => config_command(&args, dry_run)?,
         "tray" => {
             if args.iter().any(|arg| arg == "--install-autostart") {
-                tray::install_autostart().map_err(|e| e.to_string())?;
+                autostart::set_enabled(true).map_err(|e| e.to_string())?;
                 println!("已写入当前用户开机自启");
             } else if args.iter().any(|arg| arg == "--remove-autostart") {
-                tray::remove_autostart().map_err(|e| e.to_string())?;
+                autostart::set_enabled(false).map_err(|e| e.to_string())?;
                 println!("已移除开机自启");
             } else if args.iter().any(|arg| arg == "--smoke") {
                 tray::smoke().map_err(|e| e.to_string())?;

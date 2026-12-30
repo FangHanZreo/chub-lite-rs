@@ -12,6 +12,9 @@ use chub_protocol::{
     CMD_LIGHT_EFFECT, CMD_MIX_CHANNEL, CMD_RGB, CMD_VOLUME, Status,
 };
 
+use crate::autostart;
+use crate::panel::{self, PanelGfx, PanelModel};
+
 type Hwnd = *mut core::ffi::c_void;
 type Hmenu = *mut core::ffi::c_void;
 type Hicon = *mut core::ffi::c_void;
@@ -20,21 +23,32 @@ type Hcursor = *mut core::ffi::c_void;
 type Hbrush = *mut core::ffi::c_void;
 type Hinstance = *mut core::ffi::c_void;
 type Hdevnotify = *mut core::ffi::c_void;
-type Hkey = *mut core::ffi::c_void;
 
 const WM_COMMAND: u32 = 0x0111;
 const WM_CLOSE: u32 = 0x0010;
 const WM_DESTROY: u32 = 0x0002;
 const WM_DEVICECHANGE: u32 = 0x0219;
-const WM_SETTEXT: u32 = 0x000C;
+const WM_PAINT: u32 = 0x000F;
+const WM_ERASEBKGND: u32 = 0x0014;
 const WM_SETFONT: u32 = 0x0030;
 const WM_SETICON: u32 = 0x0080;
 const WM_HSCROLL: u32 = 0x0114;
 const WM_TIMER: u32 = 0x0113;
+const WM_CTLCOLORBTN: u32 = 0x0135;
+const WM_CTLCOLORSTATIC: u32 = 0x0138;
 const WM_APP_TRAY: u32 = 0x8001;
 const TIMER_VOLUME: usize = 1;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_RBUTTONUP: u32 = 0x0205;
+
+const ID_REFRESH: usize = 201;
+const ID_QUIT: usize = 202;
+const ID_VOLUME_SLIDER: usize = 301;
+const ID_AUTOSTART_CHECK: usize = 302;
+const ID_AUTOSTART_MENU: usize = 1600;
+const BM_SETCHECK: u32 = 0x00F1;
+const BST_CHECKED: usize = 1;
+const BS_AUTOCHECKBOX: u32 = 0x0003;
 
 const DBT_DEVICEARRIVAL: u32 = 0x8000;
 const DBT_DEVICEREMOVECOMPLETE: u32 = 0x8004;
@@ -50,8 +64,10 @@ const NIF_TIP: u32 = 0x00000004;
 
 const MF_STRING: u32 = 0x00000000;
 const MF_POPUP: u32 = 0x00000010;
-const MF_SEPARATOR: u32 = 0x00000800;
 const MF_GRAYED: u32 = 0x00000001;
+const MF_DISABLED: u32 = 0x00000002;
+const MF_CHECKED: u32 = 0x00000008;
+const MF_SEPARATOR: u32 = 0x00000800;
 const TPM_LEFTALIGN: u32 = 0x0000;
 const TPM_RIGHTBUTTON: u32 = 0x0002;
 const TBS_AUTOTICKS: u32 = 0x0001;
@@ -61,20 +77,23 @@ const TBM_GETPOS: u32 = 0x0400;
 const TBM_SETTICFREQ: u32 = 0x0414;
 
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF0000;
+const WS_THICKFRAME: u32 = 0x00040000;
+const WS_MAXIMIZEBOX: u32 = 0x00010000;
+const WS_CLIPCHILDREN: u32 = 0x02000000;
+const WS_TABSTOP: u32 = 0x00010000;
 const WS_CHILD: u32 = 0x40000000;
 const WS_VISIBLE: u32 = 0x10000000;
-const WS_VSCROLL: u32 = 0x00200000;
-const ES_MULTILINE: u32 = 0x0004;
-const ES_READONLY: u32 = 0x0800;
 const IDI_APPLICATION: usize = 32512;
 const IDC_ARROW: usize = 32512;
 const GWLP_USERDATA: i32 = -21;
+#[allow(dead_code)]
 const PM_REMOVE: u32 = 0x0001;
+const SW_HIDE: i32 = 0;
+const SW_SHOW: i32 = 5;
+const SM_CXSCREEN: i32 = 0;
+const SM_CYSCREEN: i32 = 1;
 
 const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
-const KEY_SET_VALUE: u32 = 0x0002;
-const REG_SZ: u32 = 1;
-const HKEY_CURRENT_USER: Hkey = 0x80000001usize as Hkey;
 
 const HID_GUID: Guid = Guid {
     data1: 0x4D1E55B2,
@@ -221,6 +240,7 @@ extern "system" {
     ) -> Hwnd;
     fn DefWindowProcW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn GetMessageW(msg: *mut Msg, hwnd: Hwnd, min: u32, max: u32) -> i32;
+    #[allow(dead_code)]
     fn PeekMessageW(msg: *mut Msg, hwnd: Hwnd, min: u32, max: u32, remove: u32) -> i32;
     fn TranslateMessage(msg: *const Msg) -> i32;
     fn DispatchMessageW(msg: *const Msg) -> isize;
@@ -242,9 +262,13 @@ extern "system" {
     fn LoadIconW(instance: Hinstance, name: *const u16) -> Hicon;
     fn LoadCursorW(instance: Hinstance, name: *const u16) -> Hcursor;
     fn GetDpiForSystem() -> u32;
+    fn GetSystemMetrics(index: i32) -> i32;
     fn SendMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn DestroyWindow(hwnd: Hwnd) -> i32;
     fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
+    fn EnableWindow(hwnd: Hwnd, enable: i32) -> i32;
+    fn InvalidateRect(hwnd: Hwnd, rect: *const core::ffi::c_void, erase: i32) -> i32;
+    fn AdjustWindowRectEx(rect: *mut panel::Rect, style: u32, menu: i32, ex_style: u32) -> i32;
     fn SetTimer(
         hwnd: Hwnd,
         id: usize,
@@ -273,27 +297,6 @@ extern "system" {
     fn GetLastError() -> u32;
 }
 
-#[link(name = "advapi32")]
-extern "system" {
-    fn RegOpenKeyExW(
-        key: Hkey,
-        sub_key: *const u16,
-        options: u32,
-        desired: u32,
-        result: *mut Hkey,
-    ) -> i32;
-    fn RegSetValueExW(
-        key: Hkey,
-        value_name: *const u16,
-        reserved: u32,
-        kind: u32,
-        data: *const u8,
-        data_len: u32,
-    ) -> i32;
-    fn RegDeleteValueW(key: Hkey, value_name: *const u16) -> i32;
-    fn RegCloseKey(key: Hkey) -> i32;
-}
-
 fn wide(value: &str) -> Vec<u16> {
     OsStr::new(value).encode_wide().chain(std::iter::once(0)).collect()
 }
@@ -312,11 +315,12 @@ fn last_error() -> io::Error {
 struct TrayApp {
     hwnd: Hwnd,
     panel: Hwnd,
-    status_edit: Hwnd,
     volume_slider: Hwnd,
-    volume_label: Hwnd,
+    autostart_check: Hwnd,
     last_rgb: Option<Instant>,
     speaker: Option<Device>,
+    model: PanelModel,
+    panel_gfx: PanelGfx,
     notify: Hdevnotify,
     icon: Hicon,
     font: Hfont,
@@ -359,11 +363,12 @@ impl TrayApp {
             Ok(TrayApp {
                 hwnd: ptr::null_mut(),
                 panel: ptr::null_mut(),
-                status_edit: ptr::null_mut(),
                 volume_slider: ptr::null_mut(),
-                volume_label: ptr::null_mut(),
+                autostart_check: ptr::null_mut(),
                 last_rgb: None,
                 speaker: None,
+                model: PanelModel::default(),
+                panel_gfx: PanelGfx::new(dpi),
                 notify: ptr::null_mut(),
                 icon,
                 font,
@@ -371,10 +376,6 @@ impl TrayApp {
                 instance,
             })
         }
-    }
-
-    fn px(&self, value: i32) -> i32 {
-        (value as f32 * self.scale).round() as i32
     }
 
     unsafe fn register_class(&self, name: &str) -> io::Result<()> {
@@ -388,7 +389,7 @@ impl TrayApp {
             h_instance: self.instance,
             h_icon: self.icon,
             h_cursor: cursor,
-            hbr_background: 6usize as Hbrush,
+            hbr_background: self.panel_gfx.background_brush() as Hbrush,
             lpsz_menu_name: ptr::null(),
             lpsz_class_name: class_name.as_ptr(),
         };
@@ -486,8 +487,8 @@ impl TrayApp {
             match self.ensure_speaker().and_then(|device| device.status()) {
                 Ok(status) => return Ok(status),
                 Err(error) => {
+                    self.speaker = None;
                     if attempt < 2 {
-                        self.speaker = None;
                         std::thread::sleep(Duration::from_millis(800));
                     } else {
                         return Err(error);
@@ -498,36 +499,150 @@ impl TrayApp {
         unreachable!()
     }
 
-    fn read_status(&mut self) -> (String, Option<Status>) {
-        match self.read_device_status() {
-            Ok(status) => (status.describe(), Some(status)),
-            Err(error) => (format!("音箱未连接或读取失败:\n{error}"), None),
+    fn invalidate(&self) {
+        if !self.panel.is_null() {
+            unsafe {
+                InvalidateRect(self.panel, ptr::null(), 0);
+            }
         }
     }
 
-    fn set_volume_ui(&mut self, volume: u8) {
-        let volume = volume.min(100);
+    fn update_tip_from_model(&self) {
+        match self.model.status.as_ref() {
+            Some(status) => self.set_tip(&panel::summary_tip(status)),
+            None => self.set_tip("chub-lite: 音箱未连接"),
+        }
+    }
+
+    fn sync_controls(&mut self) {
         if !self.volume_slider.is_null() {
             unsafe {
-                SendMessageW(
+                let connected = self.model.status.is_some();
+                let has_volume = self
+                    .model
+                    .status
+                    .as_ref()
+                    .and_then(Status::volume)
+                    .is_some();
+                ShowWindow(
                     self.volume_slider,
-                    TBM_SETPOS,
-                    1,
-                    volume as isize,
+                    if connected { SW_SHOW } else { SW_HIDE },
                 );
+                EnableWindow(self.volume_slider, (connected && has_volume) as i32);
+                if let Some(volume) = self.model.shown_volume() {
+                    SendMessageW(self.volume_slider, TBM_SETPOS, 1, volume.min(100) as isize);
+                }
             }
         }
-        if !self.volume_label.is_null() {
-            let text = wide(&format!("音量 {volume}%"));
+        if !self.autostart_check.is_null() {
             unsafe {
+                EnableWindow(self.autostart_check, self.model.autostart.is_some() as i32);
                 SendMessageW(
-                    self.volume_label,
-                    WM_SETTEXT,
+                    self.autostart_check,
+                    BM_SETCHECK,
+                    if self.model.autostart == Some(true) {
+                        BST_CHECKED
+                    } else {
+                        0
+                    },
                     0,
-                    text.as_ptr() as isize,
                 );
             }
         }
+    }
+
+    fn apply_status(&mut self, status: Status) {
+        self.model.status = Some(status);
+        self.model.connection_error = None;
+        self.model.display_volume = None;
+        self.model.notice = None;
+        self.sync_controls();
+        self.invalidate();
+        self.update_tip_from_model();
+    }
+
+    fn reload_device_state(&mut self) {
+        self.model.notice = None;
+        match self.read_device_status() {
+            Ok(status) => {
+                self.model.status = Some(status);
+                self.model.connection_error = None;
+            }
+            Err(error) => {
+                self.model.status = None;
+                self.model.connection_error = Some(error.to_string());
+            }
+        }
+        self.model.display_volume = None;
+        match autostart::is_enabled() {
+            Ok(enabled) => self.model.autostart = Some(enabled),
+            Err(error) => {
+                self.model.autostart = None;
+                self.model.notice = Some(format!("读取开机自启失败：{error}"));
+            }
+        }
+        self.sync_controls();
+        self.invalidate();
+        self.update_tip_from_model();
+    }
+
+    /// Commit the debounced volume preview, or roll the UI back on failure.
+    fn flush_pending_volume(&mut self) -> Result<(), String> {
+        let Some(volume) = self.model.display_volume else {
+            return Ok(());
+        };
+        let result = (|| -> io::Result<Status> {
+            let device = self.ensure_speaker()?;
+            device.write_command(&set_command(CMD_VOLUME, volume_to_raw(volume.min(100))))
+        })();
+        match result {
+            Ok(status) => {
+                self.apply_status(status);
+                Ok(())
+            }
+            Err(error) => {
+                self.speaker = None;
+                self.model.display_volume = None;
+                self.model.notice = Some(format!("音量设置失败：{error}"));
+                self.sync_controls();
+                self.invalidate();
+                self.set_tip("chub-lite: 音量设置失败");
+                Err(error.to_string())
+            }
+        }
+    }
+
+    fn toggle_autostart(&mut self) {
+        let current = match autostart::is_enabled() {
+            Ok(value) => value,
+            Err(error) => {
+                self.model.autostart = None;
+                self.model.notice = Some(format!("读取开机自启失败：{error}"));
+                self.sync_controls();
+                self.invalidate();
+                self.set_tip("chub-lite: 读取开机自启失败");
+                return;
+            }
+        };
+        match autostart::set_enabled(!current) {
+            Ok(()) => {
+                self.model.notice = None;
+                match autostart::is_enabled() {
+                    Ok(value) => self.model.autostart = Some(value),
+                    Err(error) => {
+                        self.model.autostart = None;
+                        self.model.notice = Some(format!("读取开机自启失败：{error}"));
+                    }
+                }
+            }
+            Err(error) => {
+                self.model.autostart = autostart::is_enabled().ok();
+                self.model.notice = Some(format!("设置开机自启失败：{error}"));
+                self.set_tip("chub-lite: 开机自启设置失败");
+            }
+        }
+        self.sync_controls();
+        self.invalidate();
     }
 
     fn set_tip(&self, text: &str) {
@@ -546,153 +661,160 @@ impl TrayApp {
     }
 
     fn show_panel(&mut self) {
-        unsafe {
-            if !self.panel.is_null() {
-                ShowWindow(self.panel, 5);
+        if !self.panel.is_null() {
+            unsafe {
+                ShowWindow(self.panel, SW_SHOW);
                 SetForegroundWindow(self.panel);
-                self.refresh_panel();
-                return;
             }
-            let class = wide("ChubLitePanel");
-            let title = wide("chub-lite 状态");
-            self.panel = CreateWindowExW(
+            self.reload_device_state();
+            return;
+        }
+
+        let layout = panel::layout(self.scale);
+        let style = (WS_OVERLAPPEDWINDOW & !(WS_THICKFRAME | WS_MAXIMIZEBOX)) | WS_CLIPCHILDREN;
+        let mut frame = panel::Rect {
+            left: 0,
+            top: 0,
+            right: layout.width,
+            bottom: layout.height,
+        };
+        unsafe {
+            AdjustWindowRectEx(&mut frame, style, 0, 0);
+        }
+        let outer_width = frame.width();
+        let outer_height = frame.height();
+        let screen_width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        let screen_height = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+        let left = ((screen_width - outer_width) / 2).max(0);
+        let top = ((screen_height - outer_height) / 2).max(0);
+        let class = wide("ChubLitePanel");
+        let title = wide("chub-lite 状态");
+        self.panel = unsafe {
+            CreateWindowExW(
                 0,
                 class.as_ptr(),
                 title.as_ptr(),
-                WS_OVERLAPPEDWINDOW,
-                self.px(180),
-                self.px(160),
-                self.px(470),
-                self.px(350),
+                style,
+                left,
+                top,
+                outer_width,
+                outer_height,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 self.instance,
                 ptr::null_mut(),
-            );
-            if self.panel.is_null() {
-                return;
-            }
+            )
+        };
+        if self.panel.is_null() {
+            return;
+        }
+        unsafe {
             SetWindowLongPtrW(self.panel, GWLP_USERDATA, self as *mut TrayApp as isize);
             SendMessageW(self.panel, WM_SETICON, 0, self.icon as isize);
             SendMessageW(self.panel, WM_SETICON, 1, self.icon as isize);
-
-            let edit_class = wide("Edit");
-            self.status_edit = CreateWindowExW(
-                0x00000200,
-                edit_class.as_ptr(),
-                ptr::null(),
-                WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | WS_VSCROLL,
-                self.px(12),
-                self.px(12),
-                self.px(430),
-                self.px(195),
-                self.panel,
-                ptr::null_mut(),
-                self.instance,
-                ptr::null_mut(),
-            );
-            let static_class = wide("Static");
-            let volume_text = wide("音量 0%");
-            self.volume_label = CreateWindowExW(
+        }
+        let button_class = wide("Button");
+        let autostart_text = wide("开机时自动启动");
+        self.autostart_check = unsafe {
+            CreateWindowExW(
                 0,
-                static_class.as_ptr(),
-                volume_text.as_ptr(),
-                WS_CHILD | WS_VISIBLE,
-                self.px(12),
-                self.px(212),
-                self.px(100),
-                self.px(22),
+                button_class.as_ptr(),
+                autostart_text.as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                layout.autostart.left,
+                layout.autostart.top,
+                layout.autostart.width(),
+                layout.autostart.height(),
                 self.panel,
-                ptr::null_mut(),
+                ID_AUTOSTART_CHECK as Hmenu,
                 self.instance,
                 ptr::null_mut(),
-            );
-            let track_class = wide("msctls_trackbar32");
-            self.volume_slider = CreateWindowExW(
+            )
+        };
+
+        let track_class = wide("msctls_trackbar32");
+        self.volume_slider = unsafe {
+            CreateWindowExW(
                 0,
                 track_class.as_ptr(),
                 ptr::null(),
-                WS_CHILD | WS_VISIBLE | TBS_AUTOTICKS,
-                self.px(120),
-                self.px(206),
-                self.px(330),
-                self.px(34),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | TBS_AUTOTICKS,
+                layout.slider.left,
+                layout.slider.top,
+                layout.slider.width(),
+                layout.slider.height(),
                 self.panel,
-                301usize as Hmenu,
+                ID_VOLUME_SLIDER as Hmenu,
                 self.instance,
                 ptr::null_mut(),
-            );
+            )
+        };
+        unsafe {
             SendMessageW(self.volume_slider, TBM_SETRANGE, 1, (100isize) << 16);
             SendMessageW(self.volume_slider, TBM_SETTICFREQ, 10, 0);
+        }
 
-            let button_class = wide("Button");
-            let refresh = wide("刷新");
-            let refresh_button = CreateWindowExW(
+        let refresh = wide("刷新");
+        let refresh_button = unsafe {
+            CreateWindowExW(
                 0,
                 button_class.as_ptr(),
                 refresh.as_ptr(),
-                WS_CHILD | WS_VISIBLE,
-                self.px(12),
-                self.px(270),
-                self.px(90),
-                self.px(28),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                layout.refresh.left,
+                layout.refresh.top,
+                layout.refresh.width(),
+                layout.refresh.height(),
                 self.panel,
-                201usize as Hmenu,
+                ID_REFRESH as Hmenu,
                 self.instance,
                 ptr::null_mut(),
-            );
-            let quit = wide("退出");
-            let quit_button = CreateWindowExW(
+            )
+        };
+        let quit = wide("退出");
+        let quit_button = unsafe {
+            CreateWindowExW(
                 0,
                 button_class.as_ptr(),
                 quit.as_ptr(),
-                WS_CHILD | WS_VISIBLE,
-                self.px(112),
-                self.px(270),
-                self.px(90),
-                self.px(28),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                layout.quit.left,
+                layout.quit.top,
+                layout.quit.width(),
+                layout.quit.height(),
                 self.panel,
-                202usize as Hmenu,
+                ID_QUIT as Hmenu,
                 self.instance,
                 ptr::null_mut(),
-            );
-            for control in [
-                self.status_edit,
-                self.volume_label,
-                self.volume_slider,
-                refresh_button,
-                quit_button,
-            ] {
-                if !control.is_null() {
+            )
+        };
+        for control in [
+            self.autostart_check,
+            self.volume_slider,
+            refresh_button,
+            quit_button,
+        ] {
+            if !control.is_null() {
+                unsafe {
                     SendMessageW(control, WM_SETFONT, self.font as usize, 1);
                 }
             }
-            ShowWindow(self.panel, 5);
-            SetForegroundWindow(self.panel);
-            self.refresh_panel();
         }
+        unsafe {
+            ShowWindow(self.panel, SW_SHOW);
+            SetForegroundWindow(self.panel);
+        }
+        self.reload_device_state();
     }
 
     fn refresh_panel(&mut self) {
-        if self.status_edit.is_null() {
+        if self.panel.is_null() {
             return;
         }
-        let (text, status) = self.read_status();
-        let display_text = text.replace('\n', "\r\n");
-        let wide_text = wide(&display_text);
-        unsafe {
-            SendMessageW(
-                self.status_edit,
-                WM_SETTEXT,
-                0,
-                wide_text.as_ptr() as isize,
-            );
+        if self.flush_pending_volume().is_err() {
+            return;
         }
-        if let Some(volume) = status.as_ref().and_then(|value| value.volume()) {
-            self.set_volume_ui(volume);
-        }
-        let first = text.lines().next().unwrap_or("chub-lite");
-        self.set_tip(&format!("chub-lite: {first}"));
+        self.reload_device_state();
     }
 
     fn append(menu: Hmenu, flags: u32, id: usize, text: &str) {
@@ -703,48 +825,125 @@ impl TrayApp {
     }
 
     fn popup_menu(&mut self) {
+        let _ = self.flush_pending_volume();
+        let status = self
+            .ensure_speaker()
+            .ok()
+            .and_then(|device| device.status().ok());
+        if status.is_none() {
+            self.speaker = None;
+        }
+        let state = TrayMenuState::from_status(status.as_ref());
+        let autostart_state = autostart::is_enabled();
         unsafe {
             let menu = CreatePopupMenu();
             Self::append(menu, MF_STRING, 1001, "状态面板");
             Self::append(menu, MF_SEPARATOR, 0, "");
 
+            let eq_ready = state.eq.is_some();
             let eq = CreatePopupMenu();
             for index in 0..5u8 {
-                Self::append(eq, MF_STRING, 1100 + index as usize, eq_name(index));
+                let mut flags = MF_STRING;
+                if state.eq == Some(index) {
+                    flags |= MF_CHECKED;
+                }
+                if !eq_ready {
+                    flags |= MF_GRAYED;
+                }
+                Self::append(eq, flags, 1100 + index as usize, eq_name(index));
             }
-            Self::append(menu, MF_POPUP, eq as usize, "音效");
+            Self::append(
+                menu,
+                MF_POPUP | if eq_ready { 0 } else { MF_GRAYED },
+                eq as usize,
+                "音效",
+            );
 
+            let light_ready = state.light.is_some();
             let light = CreatePopupMenu();
             for index in 1..=6u8 {
+                let mut flags = MF_STRING;
+                if state.light == Some(index) {
+                    flags |= MF_CHECKED;
+                }
+                if !light_ready {
+                    flags |= MF_GRAYED;
+                }
                 Self::append(
                     light,
-                    MF_STRING,
+                    flags,
                     1200 + index as usize,
                     light_effect_name(index),
                 );
             }
-            Self::append(menu, MF_POPUP, light as usize, "灯效");
-
-            let rgb = self.ensure_speaker().ok().and_then(|device| {
-                device.status().ok().and_then(|status| status.rgb())
-            });
-            let (rgb_label, rgb_id, rgb_disabled) = rgb_menu_action(rgb);
             Self::append(
                 menu,
-                MF_STRING | if rgb_disabled { MF_GRAYED } else { 0 },
+                MF_POPUP | if light_ready { 0 } else { MF_GRAYED },
+                light as usize,
+                "灯效",
+            );
+
+            let (rgb_label, rgb_id, rgb_disabled, rgb_checked) = state.rgb_item();
+            Self::append(
+                menu,
+                MF_STRING
+                    | if rgb_disabled { MF_GRAYED } else { 0 }
+                    | if rgb_checked { MF_CHECKED } else { 0 },
                 rgb_id,
                 rgb_label,
             );
-            Self::append(menu, MF_STRING, 1401, "音量 +5");
-            Self::append(menu, MF_STRING, 1402, "音量 -5");
+            let volume_label = state.volume_label();
+            Self::append(
+                menu,
+                MF_STRING | MF_GRAYED | MF_DISABLED,
+                0,
+                &volume_label,
+            );
+            let volume_flags = if state.volume.is_some() {
+                MF_STRING
+            } else {
+                MF_STRING | MF_GRAYED | MF_DISABLED
+            };
+            Self::append(menu, volume_flags, 1401, "音量 +5");
+            Self::append(menu, volume_flags, 1402, "音量 -5");
 
+            let channel_ready = state.channel.is_some();
             let channel = CreatePopupMenu();
             for (index, name) in ["USB", "蓝牙", "AUX", "混合"].iter().enumerate() {
-                Self::append(channel, MF_STRING, 1500 + index, name);
+                let mut flags = MF_STRING;
+                if state.channel == Some(index) {
+                    flags |= MF_CHECKED;
+                }
+                if !channel_ready {
+                    flags |= MF_GRAYED;
+                }
+                Self::append(channel, flags, 1500 + index, name);
             }
-            Self::append(menu, MF_POPUP, channel as usize, "输入通道");
+            Self::append(
+                menu,
+                MF_POPUP | if channel_ready { 0 } else { MF_GRAYED },
+                channel as usize,
+                "输入通道",
+            );
 
             Self::append(menu, MF_SEPARATOR, 0, "");
+            match autostart_state {
+                Ok(true) => Self::append(
+                    menu,
+                    MF_STRING | MF_CHECKED,
+                    ID_AUTOSTART_MENU,
+                    "开机自启",
+                ),
+                Ok(false) => {
+                    Self::append(menu, MF_STRING, ID_AUTOSTART_MENU, "开机自启")
+                }
+                Err(_) => Self::append(
+                    menu,
+                    MF_STRING | MF_GRAYED,
+                    ID_AUTOSTART_MENU,
+                    "开机自启（状态未知）",
+                ),
+            }
             Self::append(menu, MF_STRING, 1099, "退出");
 
             let mut point = Point::default();
@@ -760,7 +959,6 @@ impl TrayApp {
                 ptr::null(),
             );
             DestroyMenu(menu);
-            self.refresh_panel();
         }
     }
 
@@ -774,86 +972,118 @@ impl TrayApp {
             }
             self.last_rgb = Some(Instant::now());
         }
-        let result = (|| -> io::Result<()> {
+        if self.flush_pending_volume().is_err() {
+            return;
+        }
+        let result = (|| -> io::Result<Option<Status>> {
             let device = self.ensure_speaker()?;
             match command {
                 1100..=1104 => {
-                    device.write_command(&set_command(CMD_EQ_INDEX, (command - 1100) as u8))?;
+                    let target = (command - 1100) as u8;
+                    let status = device.status()?;
+                    if status.eq_index() == Some(target) {
+                        Ok(Some(status))
+                    } else {
+                        Ok(Some(device.write_command(&set_command(CMD_EQ_INDEX, target))?))
+                    }
                 }
                 1201..=1206 => {
-                    device.write_command(&set_command(
-                        CMD_LIGHT_EFFECT,
-                        (command - 1200) as u8,
-                    ))?;
+                    let target = (command - 1200) as u8;
+                    let status = device.status()?;
+                    if status.light_effect() == Some(target) {
+                        Ok(Some(status))
+                    } else {
+                        Ok(Some(device.write_command(&set_command(
+                            CMD_LIGHT_EFFECT,
+                            target,
+                        ))?))
+                    }
                 }
                 1301 | 1302 => {
                     let target = command == 1301;
                     let before = device.status()?;
-                    if before.rgb() != Some(target) {
-                        device.write_command(&set_command(CMD_RGB, if target { 1 } else { 0 }))?;
+                    if before.rgb() == Some(target) {
+                        Ok(Some(before))
+                    } else {
+                        Ok(Some(device.write_command(&set_command(
+                            CMD_RGB,
+                            if target { 1 } else { 0 },
+                        ))?))
                     }
                 }
                 1401 | 1402 => {
                     let status = device.status()?;
-                    let current = status.volume().unwrap_or(0) as i16;
+                    let current = status.volume().ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "无法读取当前音量")
+                    })?;
                     let delta = if command == 1401 { 5 } else { -5 };
-                    let target = (current + delta).clamp(0, 100) as u8;
-                    device.write_command(&set_command(CMD_VOLUME, volume_to_raw(target)))?;
+                    let target = (current as i16 + delta).clamp(0, 100) as u8;
+                    if target == current {
+                        Ok(Some(status))
+                    } else {
+                        Ok(Some(device.write_command(&set_command(
+                            CMD_VOLUME,
+                            volume_to_raw(target),
+                        ))?))
+                    }
                 }
                 1500..=1503 => {
                     let index = command - 1500;
-                    if index == 3 {
-                        device.write_command(&set_command(CMD_MIX_CHANNEL, 1))?;
+                    let status = device.status()?;
+                    if status.channel() == Some(index) {
+                        Ok(Some(status))
                     } else {
-                        device.write_command(&set_command(CMD_CHANNEL, index as u8))?;
+                        let next = if index == 3 {
+                            set_command(CMD_MIX_CHANNEL, 1)
+                        } else {
+                            set_command(CMD_CHANNEL, index as u8)
+                        };
+                        Ok(Some(device.write_command(&next)?))
                     }
                 }
-                _ => {}
+                _ => Ok(None),
             }
-            Ok(())
         })();
         match result {
-            Ok(()) => {
+            Ok(Some(status)) => {
                 if command == 1301 || command == 1302 {
                     std::thread::sleep(Duration::from_millis(1200));
                 }
-                self.refresh_panel();
+                self.apply_status(status);
             }
-            Err(error) => self.set_tip(&format!("操作失败: {error}")),
-        }
-    }
-
-    fn apply_volume(&mut self, volume: u8) {
-        let result = (|| -> io::Result<Status> {
-            let device = self.ensure_speaker()?;
-            device.write_command(&set_command(CMD_VOLUME, volume_to_raw(volume)))?;
-            device.status()
-        })();
-        match result {
-            Ok(status) => {
-                if let Some(actual) = status.volume() {
-                    self.set_volume_ui(actual);
-                }
-                self.set_tip(&format!("chub-lite: 音量 {}%", status.volume().unwrap_or(volume)));
+            Ok(None) => {}
+            Err(error) => {
+                self.speaker = None;
+                self.model.notice = Some(format!("操作失败：{error}"));
+                self.invalidate();
+                self.set_tip("chub-lite: 操作失败");
             }
-            Err(error) => self.set_tip(&format!("音量设置失败: {error}")),
         }
     }
 
     fn on_device_change(&mut self, event: u32) {
+        if !self.panel.is_null() {
+            unsafe {
+                KillTimer(self.panel, TIMER_VOLUME);
+            }
+        }
         if event == DBT_DEVICEARRIVAL {
             self.speaker = None;
-            if self.ensure_speaker().is_ok() {
-                self.set_tip("chub-lite: 音箱已连接");
-            } else {
-                self.set_tip("chub-lite: 设备尚未就绪");
-            }
+            self.model.display_volume = None;
+            self.reload_device_state();
         } else if event == DBT_DEVICEREMOVECOMPLETE {
             self.speaker = None;
+            self.model.status = None;
+            self.model.display_volume = None;
+            self.model.connection_error = Some("设备已断开".to_string());
+            self.model.notice = None;
+            self.sync_controls();
+            self.invalidate();
             self.set_tip("chub-lite: 音箱已断开");
         }
     }
 
+    #[allow(dead_code)]
     fn smoke(&mut self) -> io::Result<()> {
         self.start()?;
         let start = Instant::now();
@@ -892,8 +1122,12 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, message: u32, wparam: usize, lpar
             let command = wparam & 0xFFFF;
             match command {
                 1001 => app.show_panel(),
-                201 => app.refresh_panel(),
-                202 | 1099 => PostQuitMessage(0),
+                ID_REFRESH => app.refresh_panel(),
+                ID_QUIT | 1099 => {
+                    let _ = app.flush_pending_volume();
+                    PostQuitMessage(0);
+                }
+                ID_AUTOSTART_MENU | ID_AUTOSTART_CHECK => app.toggle_autostart(),
                 other => app.run_command(other),
             }
             0
@@ -902,7 +1136,8 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, message: u32, wparam: usize, lpar
             if !app.volume_slider.is_null() {
                 let volume =
                     SendMessageW(app.volume_slider, TBM_GETPOS, 0, 0).max(0).min(100) as u8;
-                app.set_volume_ui(volume);
+                app.model.display_volume = Some(volume);
+                app.invalidate();
                 SetTimer(app.panel, TIMER_VOLUME, 350, ptr::null());
             }
             0
@@ -912,9 +1147,36 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, message: u32, wparam: usize, lpar
                 KillTimer(app.panel, TIMER_VOLUME);
                 let volume =
                     SendMessageW(app.volume_slider, TBM_GETPOS, 0, 0).max(0).min(100) as u8;
-                app.apply_volume(volume);
+                app.model.display_volume = Some(volume);
+                let _ = app.flush_pending_volume();
             }
             0
+        }
+        WM_PAINT => {
+            if hwnd == app.panel && !app.panel.is_null() {
+                app.panel_gfx.paint(app.panel, &app.model);
+                return 0;
+            }
+            DefWindowProcW(hwnd, message, wparam, lparam)
+        }
+        WM_ERASEBKGND => {
+            if hwnd == app.panel {
+                1
+            } else {
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+            if hwnd == app.panel {
+                PanelGfx::set_transparent(wparam);
+                if wparam == app.volume_slider as usize {
+                    app.panel_gfx.card_brush() as isize
+                } else {
+                    app.panel_gfx.background_brush() as isize
+                }
+            } else {
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
         }
         WM_DEVICECHANGE => {
             app.on_device_change(wparam as u32);
@@ -922,11 +1184,12 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, message: u32, wparam: usize, lpar
         }
         WM_CLOSE => {
             if hwnd == app.panel {
+                let _ = app.flush_pending_volume();
+                KillTimer(app.panel, TIMER_VOLUME);
                 DestroyWindow(app.panel);
                 app.panel = ptr::null_mut();
-                app.status_edit = ptr::null_mut();
                 app.volume_slider = ptr::null_mut();
-                app.volume_label = ptr::null_mut();
+                app.autostart_check = ptr::null_mut();
             }
             0
         }
@@ -935,9 +1198,8 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, message: u32, wparam: usize, lpar
                 PostQuitMessage(0);
             } else if hwnd == app.panel {
                 app.panel = ptr::null_mut();
-                app.status_edit = ptr::null_mut();
                 app.volume_slider = ptr::null_mut();
-                app.volume_label = ptr::null_mut();
+                app.autostart_check = ptr::null_mut();
             }
             0
         }
@@ -945,11 +1207,52 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, message: u32, wparam: usize, lpar
     }
 }
 
-fn rgb_menu_action(rgb: Option<bool>) -> (&'static str, usize, bool) {
-    match rgb {
-        Some(true) => ("关闭 RGB", 1302, false),
-        Some(false) => ("打开 RGB", 1301, false),
-        None => ("RGB 状态未知", 0, true),
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TrayMenuState {
+    connected: bool,
+    eq: Option<u8>,
+    light: Option<u8>,
+    channel: Option<usize>,
+    rgb: Option<bool>,
+    volume: Option<u8>,
+}
+
+impl TrayMenuState {
+    fn from_status(status: Option<&Status>) -> Self {
+        match status {
+            Some(status) => TrayMenuState {
+                connected: true,
+                eq: status.eq_index(),
+                light: status.light_effect(),
+                channel: status.channel(),
+                rgb: status.rgb(),
+                volume: status.volume(),
+            },
+            None => TrayMenuState {
+                connected: false,
+                eq: None,
+                light: None,
+                channel: None,
+                rgb: None,
+                volume: None,
+            },
+        }
+    }
+
+    /// (label, command id, disabled, checked) for the stateful RGB item.
+    fn rgb_item(&self) -> (&'static str, usize, bool, bool) {
+        match self.rgb {
+            Some(true) => ("RGB 灯光", 1302, false, true),
+            Some(false) => ("RGB 灯光", 1301, false, false),
+            None => ("RGB 状态未知", 0, true, false),
+        }
+    }
+
+    fn volume_label(&self) -> String {
+        match self.volume {
+            Some(volume) => format!("当前音量：{volume}%"),
+            None => "当前音量：未知".to_string(),
+        }
     }
 }
 
@@ -967,75 +1270,78 @@ pub fn run() -> io::Result<()> {
     Ok(())
 }
 
+#[allow(dead_code)]
 pub fn smoke() -> io::Result<()> {
     let mut app = Box::new(TrayApp::new()?);
     app.smoke()
 }
 
-pub fn install_autostart() -> io::Result<()> {
-    let exe = std::env::current_exe()?;
-    let command = format!("\"{}\" tray", exe.display());
-    let value = wide(&command);
-    let sub_key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-    let name = wide("chub-lite");
-    unsafe {
-        let mut key: Hkey = ptr::null_mut();
-        if RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            sub_key.as_ptr(),
-            0,
-            KEY_SET_VALUE,
-            &mut key,
-        ) != 0
-        {
-            return Err(last_error());
-        }
-        let status = RegSetValueExW(
-            key,
-            name.as_ptr(),
-            0,
-            REG_SZ,
-            value.as_ptr() as *const u8,
-            (value.len() * 2) as u32,
-        );
-        RegCloseKey(key);
-        if status != 0 {
-            return Err(io::Error::from_raw_os_error(status));
-        }
-    }
-    Ok(())
-}
-
-pub fn remove_autostart() -> io::Result<()> {
-    let sub_key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-    let name = wide("chub-lite");
-    unsafe {
-        let mut key: Hkey = ptr::null_mut();
-        if RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            sub_key.as_ptr(),
-            0,
-            KEY_SET_VALUE,
-            &mut key,
-        ) != 0
-        {
-            return Err(last_error());
-        }
-        RegDeleteValueW(key, name.as_ptr());
-        RegCloseKey(key);
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::rgb_menu_action;
+    use super::TrayMenuState;
+    use chub_protocol::Status;
+
+    fn status(params: &[(u8, &[u8])]) -> Status {
+        let mut tlv = Vec::new();
+        for (id, value) in params {
+            tlv.push(*id);
+            tlv.push(value.len() as u8);
+            tlv.extend_from_slice(value);
+        }
+        let mut frame = vec![0x00, 0xA5, 0x5A, 0xFC, tlv.len() as u8, 0x90, 0x03];
+        frame.extend_from_slice(&tlv);
+        frame.push(0);
+        Status::parse(&frame).expect("fixture must parse")
+    }
 
     #[test]
-    fn rgb_action_depends_on_state() {
-        assert_eq!(rgb_menu_action(Some(true)), ("关闭 RGB", 1302, false));
-        assert_eq!(rgb_menu_action(Some(false)), ("打开 RGB", 1301, false));
-        assert_eq!(rgb_menu_action(None), ("RGB 状态未知", 0, true));
+    fn menu_state_reflects_checked_selections() {
+        let status = status(&[
+            (48, &[3]),
+            (52, &[1]),
+            (64, &[2]),
+            (116, &[5]),
+            (133, &[1, 1, 2, 1]),
+        ]);
+        let state = TrayMenuState::from_status(Some(&status));
+        assert!(state.connected);
+        assert_eq!(state.eq, Some(2));
+        assert_eq!(state.light, Some(3));
+        assert_eq!(state.channel, Some(2));
+        assert_eq!(state.rgb, Some(true));
+        assert_eq!(state.volume, Some(30));
+        assert_eq!(state.volume_label(), "当前音量：30%");
+        assert_eq!(state.rgb_item(), ("RGB 灯光", 1302, false, true));
+    }
+
+    #[test]
+    fn rgb_item_is_unchecked_when_off() {
+        let status = status(&[(52, &[0])]);
+        let state = TrayMenuState::from_status(Some(&status));
+        assert_eq!(state.rgb, Some(false));
+        assert_eq!(state.rgb_item(), ("RGB 灯光", 1301, false, false));
+        assert_eq!(state.volume_label(), "当前音量：未知");
+    }
+
+    #[test]
+    fn missing_or_disconnected_state_has_no_selection() {
+        let disconnected = TrayMenuState::from_status(None);
+        assert!(!disconnected.connected);
+        assert_eq!(disconnected.eq, None);
+        assert_eq!(disconnected.light, None);
+        assert_eq!(disconnected.channel, None);
+        assert_eq!(disconnected.rgb, None);
+        assert_eq!(disconnected.volume, None);
+        assert_eq!(disconnected.rgb_item(), ("RGB 状态未知", 0, true, false));
+        assert_eq!(disconnected.volume_label(), "当前音量：未知");
+
+        let empty = status(&[]);
+        let partial = TrayMenuState::from_status(Some(&empty));
+        assert!(partial.connected);
+        assert_eq!(partial.eq, None);
+        assert_eq!(partial.light, None);
+        assert_eq!(partial.channel, None);
+        assert_eq!(partial.rgb, None);
+        assert_eq!(partial.volume, None);
     }
 }
-
